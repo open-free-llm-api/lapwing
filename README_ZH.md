@@ -10,6 +10,7 @@
 支持无损跨协议转换、自定义路由链、Prompt 缓存亲缘路由、配额耗尽自动容灾，以及一键接管与安全还原配置。
 
 [![Release](https://img.shields.io/github/v/release/open-free-llm-api/lapwing?color=6d28d9&label=release)](https://github.com/open-free-llm-api/lapwing/releases)
+[![Downloads](https://img.shields.io/github/downloads/open-free-llm-api/lapwing/total?color=10b981&label=downloads)](https://github.com/open-free-llm-api/lapwing/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-111111)](https://github.com/open-free-llm-api/lapwing/releases)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![React](https://img.shields.io/badge/React%2019-TypeScript-61DAFB?logo=react&logoColor=black)](web/package.json)
