@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    name: Build & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Frontend Dependencies
+        run: |
+          cd web
+          npm ci
+
+      - name: Check i18n Parity
+        run: |
+          cd web
+          npm run check:i18n
+
+      - name: Build Frontend
+        run: |
+          cd web
+          npm run build
+
+      - name: Run Backend Tests
+        run: |
+          go test -race -v -count=1 ./internal/...
+
+      - name: Build Server Binary
+        run: |
+          go build -v -o lapwing ./cmd/server
+
+      - name: Build Desktop Binary
+        run: |
+          go build -v -o lapwing-desktop ./cmd/desktop

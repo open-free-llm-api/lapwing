@@ -1,0 +1,69 @@
+import { Check, ChevronRight } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import type { AgentInfo, GatewayConfig, StatsData } from '../api'
+
+interface Props {
+  config: GatewayConfig
+  agents: AgentInfo[]
+  activity: NonNullable<StatsData['setup_activity']>
+  paused: boolean
+  onNavigate: (tab: string, extra?: Record<string, string>) => void
+  onResume: () => void
+  onSkip: () => void
+}
+
+export function OverviewSetup({ config, agents, activity, paused, onNavigate, onResume, onSkip }: Props) {
+  const { t } = useTranslation()
+  const providers = config.providers || []
+  const active = providers.filter(p => config.active_providers == null || config.active_providers.includes(p.name))
+  const verified = active.some(p => p.models?.some(model => p.model_status?.[model]?.available))
+  const provider = active.find(p => p.models?.some(model => p.model_status?.[model]?.available !== false)) || active[0]
+  const proxyAgents = agents.filter(a => a.supports_proxy !== false && a.integration_mode !== 'config_only')
+  const connected = proxyAgents.find(a => a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured'))
+  const installed = proxyAgents.find(a => a.cli_installed)
+  const steps = ['channel', 'model', 'agent', 'request']
+  let current = 0
+  if (provider) {
+    current = 1
+    if (verified || activity.playground_succeeded) current = connected ? 3 : 2
+  }
+  let action = steps[current]
+  if (current === 0 && providers.length) action = 'enable'
+  if (current === 1 && !provider?.models?.some(model => provider.model_status?.[model]?.available !== false)) action = 'models'
+  if (paused) action = 'resume'
+  const agent = connected?.name || installed?.name
+  const act = () => {
+    if (paused) return onResume()
+    if (current === 0) return providers.length ? onNavigate('providers', { selectedId: providers[0].name }) : onNavigate('providers', { action: 'add' })
+    if (provider && action === 'models') return onNavigate('providers', { selectedId: provider.name })
+    if (provider && current === 1) return onNavigate('playground', { provider: provider.name })
+    onNavigate(current === 2 ? 'agents' : 'logs')
+  }
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-panel p-5 shadow-xs sm:p-7" aria-labelledby="setup-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h3 id="setup-title" className="text-lg font-bold text-label-slate-900">{t('setup.title')}</h3>
+        <button type="button" onClick={onSkip} className="cursor-pointer text-xs font-medium text-label-slate-600 hover:text-label-violet-700">{t('setup.dashboard')}</button>
+      </div>
+      <ol className="my-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {steps.map((id, i) => (
+          <li key={id} aria-current={i === current ? 'step' : undefined} className="flex items-center gap-2 text-sm">
+            <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-semibold ${i === current ? 'bg-violet-600 text-white' : i < current ? 'bg-emerald-50 text-label-emerald-700' : 'bg-slate-100 text-label-slate-500'}`}>
+              {i < current ? <Check size={15} /> : i + 1}
+            </span>
+            <span className={i === current ? 'font-semibold text-label-slate-900' : 'text-label-slate-600'}>{t(`setup.step_${id}`)}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="rounded-xl bg-violet-50/60 p-4 sm:p-5">
+        <p className="mb-4 text-sm leading-6 text-label-slate-700">
+          {t(`setup.hint_${action}${action === 'agent' && agent ? '_detected' : ''}`, { agent, provider: provider?.label || provider?.name })}
+        </p>
+        <button type="button" onClick={act} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">
+          {t(`setup.action_${action}`)} <ChevronRight size={15} />
+        </button>
+      </div>
+    </section>
+  )
+}

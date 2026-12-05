@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Frontend Dependencies
+        run: |
+          cd web
+          npm ci
+
+      - name: Extract and Validate Version from Tag
+        id: get_version
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          VER="${TAG_NAME#v}"
+          if ! [[ "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: tag '${TAG_NAME}' is not a valid SemVer release tag." >&2
+            exit 1
+          fi
+          IS_PRERELEASE="false"
+          if [[ "${VER}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          BUILD_TIME="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          echo "version=${VER}" >> $GITHUB_OUTPUT
+          echo "prerelease=${IS_PRERELEASE}" >> $GITHUB_OUTPUT
+          echo "build_time=${BUILD_TIME}" >> $GITHUB_OUTPUT
+          echo "Building Lapwing release version: ${VER} (prerelease=${IS_PRERELEASE})"
+
+      - name: Build All Platforms & Packages
+        env:
+          VERSION: ${{ steps.get_version.outputs.version }}
+          BUILD_TIME: ${{ steps.get_version.outputs.build_time }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          ./scripts/build_all.sh
+
+      - name: Build Headless CLI Binaries
+        env:
+          VERSION: ${{ steps.get_version.outputs.version }}
+          BUILD_TIME: ${{ steps.get_version.outputs.build_time }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          source ./scripts/version.sh
+          LDFLAGS="${LAPWING_LDFLAGS}"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-darwin-arm64 ./cmd/server
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-darwin-amd64 ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-linux-amd64 ./cmd/server
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-windows-amd64.exe ./cmd/server
+
+      - name: Re-calculate SHA256 Checksums
+        run: |
+          cd dist/release
+          shasum -a 256 Lapwing-* lapwing-* > checksums.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/release/Lapwing-macOS.zip
+            dist/release/Lapwing-windows-amd64.zip
+            dist/release/Lapwing-linux-amd64.tar.gz
+            dist/release/lapwing-darwin-arm64
+            dist/release/lapwing-darwin-amd64
+            dist/release/lapwing-linux-amd64
+            dist/release/lapwing-windows-amd64.exe
+            dist/release/checksums.sha256
+          draft: false
+          prerelease: ${{ steps.get_version.outputs.prerelease }}
+          generate_release_notes: true

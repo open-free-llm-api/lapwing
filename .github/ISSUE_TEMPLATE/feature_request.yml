@@ -1,0 +1,35 @@
+name: Feature Request / 功能建议
+description: Propose a new feature, provider protocol, or coding agent integration / 建议新功能、协议适配或 Agent 集成
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please note Lapwing's core principles before proposing a feature:
+        - **Official APIs only**: We do not accept consumer-subscription OAuth hijacking, cookie scraping, or account-sharing proxies.
+        - **Lightweight & local-first**: Zero-CGO single binary, passive health tracking (no background polling timers).
+
+        提出新功能前请了解 Lapwing 的核心原则：**仅支持官方与正规 API 凭据**（拒绝消费者订阅反代或抓包劫持），保持**轻量、本地优先、被动健康追踪**。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case / 使用场景与痛点
+      description: What problem does this solve? / 想解决什么实际问题？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 建议方案
+      description: How should it work from a user's perspective? / 期望的交互或工作方式是什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (optional) / 备选方案或补充参考（可选）
+      description: Any workarounds, protocol specs, or screenshots. / 是否有现有替代做法、官方文档链接或参考截图？

@@ -1,0 +1,68 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in Lapwing / 反馈 Lapwing 的异常或 Bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please search existing issues first to avoid duplicates.
+        **Do NOT include real API keys, service account JSON, or private tokens in logs or screenshots.**
+
+        感谢反馈问题！提交前请先搜索已有 Issue 避免重复。**切勿在日志或截图中暴露真实 API Key、服务账号 JSON 或个人凭据。**
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description / 问题描述
+      description: Clearly describe what happened and what you expected to happen. / 清晰描述实际现象与预期行为。
+      placeholder: e.g., Clicking "Test Connection" on NVIDIA NIM returns HTTP 404...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      description: Minimal steps to reproduce the issue. / 能够稳定复现的最简步骤。
+      placeholder: |
+        1. Open Lapwing and go to '...'
+        2. Click on '...'
+        3. See error '...'
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Lapwing Version / Lapwing 版本
+      description: Found in Settings → About (e.g., v0.1.0, desktop or headless CLI). / 可在「系统设置 → 关于」查看并复制版本信息。
+      placeholder: v0.1.0 (Desktop)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x86_64)
+        - Windows (x86_64)
+        - Linux (x86_64)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: scope
+    attributes:
+      label: Related Agent / Provider (optional) / 涉及的 Agent 或渠道（可选）
+      placeholder: e.g., Claude Code, Codex, Vertex AI, OpenRouter, NVIDIA NIM
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Logs or Screenshots / 脱敏日志或截图
+      description: Paste relevant redacted log lines (~/.lapwing/gateway.log) or drag-and-drop screenshots. / 粘贴已脱敏的相关日志或拖入截图。
+      render: text

@@ -1,0 +1,14 @@
+host = '127.0.0.1'
+port = '8399'
+proxy_url = ''
+db_path = 'data/gateway.db'
+default_model = 'gemini-3.8-flash'
+active_providers = []
+affinity_policy = 'sticky'
+allow_lan = false
+auto_fallback = true
+log_retention_days = 90
+verbose_logging = false
+launch_at_login = false
+minimize_to_tray = true
+providers = []

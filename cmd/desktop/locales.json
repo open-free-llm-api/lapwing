@@ -1,0 +1,30 @@
+{
+  "en": {
+    "open_dashboard": "Open Dashboard",
+    "copy_address": "Copy Gateway URL (%s)",
+    "status_running": "Status: Running (:%s)",
+    "language": "Language",
+    "english": "English",
+    "chinese": "简体中文 (Chinese)",
+    "quit": "Quit Lapwing",
+    "tooltip": "Lapwing is running (%s)",
+    "settings_menu": "Settings…",
+    "startup_error_title": "Lapwing Startup Failed",
+    "startup_setup_failed": "Failed to initialize gateway core: %v",
+    "startup_bind_failed": "Failed to bind gateway port %s: %v"
+  },
+  "zh": {
+    "open_dashboard": "打开仪表盘",
+    "copy_address": "复制网关地址 (%s)",
+    "status_running": "服务状态: 运行中 (:%s)",
+    "language": "界面语言",
+    "english": "English (英文)",
+    "chinese": "简体中文",
+    "quit": "退出 Lapwing",
+    "tooltip": "Lapwing 正在运行 (%s)",
+    "settings_menu": "设置…",
+    "startup_error_title": "Lapwing 启动失败",
+    "startup_setup_failed": "初始化网关核心失败：%v",
+    "startup_bind_failed": "网关端口 %s 绑定失败：%v"
+  }
+}

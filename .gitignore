@@ -1,0 +1,33 @@
+# Build artifacts
+bin/
+lapwing
+lapwing-desktop
+gemini-proxy
+dist/
+build/Lapwing
+build/Lapwing.exe
+build/AI Gateway
+build/AI Gateway.exe
+__pycache__/
+*.pyc
+
+# Local SQLite database and backups
+data/
+backups/
+*.db
+*.db-shm
+*.db-wal
+*.bak
+
+# Logs and local state
+stats.json
+*.log
+
+# OS files
+.DS_Store
+
+# Frontend dependencies and build output
+web/node_modules/
+web/dist/
+
+

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability / 安全漏洞私密报告
+    url: https://github.com/open-free-llm-api/lapwing/blob/main/SECURITY.md
+    about: Please report security issues privately instead of opening a public issue. / 请勿公开披露安全漏洞，按 SECURITY.md 私密上报。
+  - name: Questions & Discussions / 使用咨询与交流
+    url: https://github.com/open-free-llm-api/lapwing/issues
+    about: Search existing issues before opening a new report. / 提交前请先搜索已有 Issue。
