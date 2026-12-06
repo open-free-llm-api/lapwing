@@ -60,6 +60,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   const [showSyncedList, setShowSyncedList] = useState(false)
   const [showUpgrade, setShowUpgrade] = useState(false)
   const reqIdRef = useRef(0)
+  const openedDashboardRef = useRef(false)
 
   useEffect(() => {
     setLiveSession(session || null)
@@ -142,7 +143,10 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   }
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      openedDashboardRef.current = false
+      return
+    }
     if (!session?.logged_in) {
       setError('')
       setInfo('')
@@ -157,6 +161,18 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
     }
     void loadPreview(false)
   }, [open, mode, session?.logged_in, session?.user_id])
+
+  // Auto-refresh Vault preview once when returning from the browser after opening FreeLLM Dashboard.
+  useEffect(() => {
+    if (!open || !liveSession?.logged_in || mode !== 'vault') return
+    const onFocus = () => {
+      if (!openedDashboardRef.current) return
+      openedDashboardRef.current = false
+      void loadPreview(false)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [open, liveSession?.logged_in, mode])
 
   const diffStats = useMemo(() => {
     const list = preview?.providers || []
@@ -280,6 +296,13 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
     mode === 'vault'
       ? 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=vault_limit'
       : 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=catalog_update'
+  const dashboardUrl = 'https://freellm.net/dashboard?utm_source=lapwing&utm_campaign=empty_vault'
+  const isEmptyVault = mode === 'vault' && preview !== null && preview.providers.length === 0
+
+  const handleOpenDashboard = () => {
+    openedDashboardRef.current = true
+    void api.openExternal(dashboardUrl)
+  }
 
   const title = !isLoggedIn
     ? msg('connect')
@@ -319,7 +342,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
             disabled={submitting}
             onClick={onClose}
             aria-label={msg('close')}
-            className="p-1.5 rounded-lg text-label-slate-400 hover:text-label-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40"
+            className="p-1.5 rounded-lg text-label-slate-400 hover:text-label-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -418,12 +441,34 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
           ) : preview ? (
             <>
               {preview.providers.length === 0 && (preview.local_only_count ?? 0) > 0 ? (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs text-label-amber-800"
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-label-amber-600" />
-                  <span>{t('cloud.panel_empty_protected', { count: preview.local_only_count })}</span>
+                <div className="space-y-3">
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs text-label-amber-800"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-label-amber-600" />
+                    <span>{t('cloud.panel_empty_protected', { count: preview.local_only_count })}</span>
+                  </div>
+                  {mode === 'vault' && (
+                    <div className="flex items-center justify-center gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleOpenDashboard}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                      >
+                        <span>{t('cloud.panel_vault_empty_cta')}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void loadPreview(false)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-panel hover:bg-slate-50 text-xs font-medium text-label-slate-600 transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{t('cloud.panel_vault_empty_refresh')}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : allUpToDate ? (
                 <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-4 space-y-2">
@@ -451,11 +496,11 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                     {showSyncedList ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                   </button>
                 </div>
-              ) : (
+              ) : preview.providers.length > 0 ? (
                 <p className="text-xs leading-relaxed text-label-slate-500">
                   {mode === 'vault' ? msg('select_keys') : isPro ? msg('catalog_hint') : msg('once_hint')}
                 </p>
-              )}
+              ) : null}
 
               {isFreeVaultQuotaActive && preview.providers.length > 0 && (
                 <div className="rounded-xl border border-violet-200/80 bg-violet-50/60 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
@@ -659,7 +704,37 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
               )}
 
               {preview.providers.length === 0 && !(preview.local_only_count ?? 0) && (
-                <p className="text-xs text-label-slate-400 text-center py-8">{msg('empty')}</p>
+                mode === 'vault' ? (
+                  <div className="py-5 px-3 text-center space-y-3.5">
+                    <div className="mx-auto w-11 h-11 rounded-2xl bg-violet-50 border border-violet-100 flex items-center justify-center text-label-violet-600">
+                      <KeyRound className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1.5 max-w-sm mx-auto">
+                      <p className="text-sm font-semibold text-label-slate-800">{t('cloud.panel_vault_empty_title')}</p>
+                      <p className="text-xs leading-relaxed text-label-slate-500">{t('cloud.panel_vault_empty_desc')}</p>
+                    </div>
+                    <div className="pt-1 flex items-center justify-center gap-2.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleOpenDashboard}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 active:scale-[0.99] text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                      >
+                        <span>{t('cloud.panel_vault_empty_cta')}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void loadPreview(false)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-panel hover:bg-slate-50 text-xs font-medium text-label-slate-600 transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{t('cloud.panel_vault_empty_refresh')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-label-slate-400 text-center py-8">{msg('empty')}</p>
+                )
               )}
             </>
           ) : null}
@@ -673,9 +748,9 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
               onClick={onClose}
               className="px-3.5 py-2 rounded-xl border border-slate-200 bg-panel hover:bg-slate-50 text-xs font-medium text-label-slate-600 transition-colors cursor-pointer disabled:opacity-50"
             >
-              {allUpToDate && selected.length === 0 ? msg('close') : t('cloud.cancel')}
+              {isEmptyVault || (allUpToDate && selected.length === 0) ? msg('close') : t('cloud.cancel')}
             </button>
-            {showFooterUnlockCTA ? (
+            {isEmptyVault ? null : showFooterUnlockCTA ? (
               <button
                 type="button"
                 onClick={() => void api.openExternal(pricingUrl)}
