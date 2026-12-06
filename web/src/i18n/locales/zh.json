@@ -1123,6 +1123,8 @@
     "panel_vault_empty_desc": "请先前往 FreeLLM 后台 Dashboard 添加你的免费或付费 API 密钥，保存后切回本窗口会自动刷新，也可点击下方刷新列表。",
     "panel_vault_empty_cta": "前往 Dashboard 添加密钥",
     "panel_vault_empty_refresh": "刷新列表",
+    "panel_manage_vault": "管理 Vault",
+    "panel_visit_site": "访问 freellm.net",
     "panel_models": "个模型",
     "panel_confirm": "确认导入",
     "panel_imported": "已导入，可在渠道页管理。",

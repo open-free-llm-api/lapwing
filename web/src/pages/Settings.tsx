@@ -799,7 +799,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <div className="flex-1 min-w-0 space-y-1">
                       <h4 className="text-sm font-bold text-label-slate-800">{t('cloud.panel_title')}</h4>
                       <p className="text-xs text-label-slate-500 leading-relaxed">{t('cloud.panel_intro')}</p>
-                      <p className="text-[11px] text-label-slate-400">{t('cloud.panel_local_free')}</p>
+                      <p className="text-[11px] text-label-slate-400 flex items-center gap-1.5 flex-wrap">
+                        <span>{t('cloud.panel_local_free')}</span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => void api.openExternal('https://freellm.net/?utm_source=lapwing&utm_campaign=cloud_intro')}
+                          className="inline-flex items-center gap-0.5 text-label-slate-500 hover:text-label-violet-600 transition-colors cursor-pointer"
+                        >
+                          <span>{t('cloud.panel_visit_site')}</span>
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </button>
+                      </p>
                     </div>
                     <button
                       type="button"
@@ -848,7 +859,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         {!isPro && (
                           <button
                             type="button"
@@ -859,6 +870,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             <ExternalLink className="w-3 h-3" />
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => void api.openExternal('https://freellm.net/dashboard?utm_source=lapwing&utm_campaign=settings_vault')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-panel hover:bg-slate-50 text-label-slate-600 text-xs font-medium transition-colors cursor-pointer"
+                        >
+                          <span>{t('cloud.panel_manage_vault')}</span>
+                          <ExternalLink className="w-3 h-3 text-label-slate-400" />
+                        </button>
                         <button
                           type="button"
                           disabled={cloudBusy}

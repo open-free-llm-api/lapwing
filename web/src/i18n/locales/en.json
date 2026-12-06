@@ -1123,6 +1123,8 @@
     "panel_vault_empty_desc": "Add your free or paid API keys on the FreeLLM Dashboard first. Return here or click Refresh to sync them locally.",
     "panel_vault_empty_cta": "Add API keys on Dashboard",
     "panel_vault_empty_refresh": "Refresh list",
+    "panel_manage_vault": "Manage Vault",
+    "panel_visit_site": "Visit freellm.net",
     "panel_models": "models",
     "panel_confirm": "Confirm import",
     "panel_imported": "Imported. Manage providers in the Providers page.",

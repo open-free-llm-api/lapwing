@@ -296,12 +296,11 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
     mode === 'vault'
       ? 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=vault_limit'
       : 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=catalog_update'
-  const dashboardUrl = 'https://freellm.net/dashboard?utm_source=lapwing&utm_campaign=empty_vault'
   const isEmptyVault = mode === 'vault' && preview !== null && preview.providers.length === 0
 
-  const handleOpenDashboard = () => {
+  const handleOpenDashboard = (campaign: 'empty_vault' | 'manage_vault' = 'empty_vault') => {
     openedDashboardRef.current = true
-    void api.openExternal(dashboardUrl)
+    void api.openExternal(`https://freellm.net/dashboard?utm_source=lapwing&utm_campaign=${campaign}`)
   }
 
   const title = !isLoggedIn
@@ -388,7 +387,18 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                   {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
                   <span>{msg('login')}</span>
                 </button>
-                <p className="text-[11px] text-label-slate-400">{msg('local_free')}</p>
+                <p className="text-[11px] text-label-slate-400 flex items-center justify-center gap-1.5 flex-wrap">
+                  <span>{msg('local_free')}</span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => void api.openExternal('https://freellm.net/?utm_source=lapwing&utm_campaign=cloud_intro')}
+                    className="inline-flex items-center gap-0.5 text-label-slate-500 hover:text-label-violet-600 transition-colors cursor-pointer"
+                  >
+                    <span>{t('cloud.panel_visit_site')}</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </button>
+                </p>
               </div>
             </div>
           ) : loading ? (
@@ -453,7 +463,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                     <div className="flex items-center justify-center gap-2.5 pt-1">
                       <button
                         type="button"
-                        onClick={handleOpenDashboard}
+                        onClick={() => handleOpenDashboard('empty_vault')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
                       >
                         <span>{t('cloud.panel_vault_empty_cta')}</span>
@@ -483,23 +493,51 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                       ? t('cloud.panel_vault_up_to_date_desc', { count: diffStats.total })
                       : t('cloud.panel_up_to_date_desc', { count: diffStats.total })}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowSyncedList((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-label-emerald-700 hover:underline cursor-pointer pt-0.5"
-                  >
-                    <span>
-                      {showSyncedList
-                        ? t('cloud.panel_hide_synced_list')
-                        : t('cloud.panel_show_synced_list', { count: diffStats.total })}
-                    </span>
-                    {showSyncedList ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  </button>
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowSyncedList((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-label-emerald-700 hover:underline cursor-pointer"
+                    >
+                      <span>
+                        {showSyncedList
+                          ? t('cloud.panel_hide_synced_list')
+                          : t('cloud.panel_show_synced_list', { count: diffStats.total })}
+                      </span>
+                      {showSyncedList ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+                    {mode === 'vault' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDashboard('manage_vault')}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-label-emerald-700/90 hover:text-label-emerald-900 hover:underline cursor-pointer"
+                      >
+                        <span>{t('cloud.panel_manage_vault')}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : preview.providers.length > 0 ? (
-                <p className="text-xs leading-relaxed text-label-slate-500">
-                  {mode === 'vault' ? msg('select_keys') : isPro ? msg('catalog_hint') : msg('once_hint')}
-                </p>
+                mode === 'vault' ? (
+                  <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                    <p className="text-xs leading-relaxed text-label-slate-500 flex-1 min-w-[200px]">
+                      {msg('select_keys')}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDashboard('manage_vault')}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors cursor-pointer shrink-0"
+                    >
+                      <span>{t('cloud.panel_manage_vault')}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs leading-relaxed text-label-slate-500">
+                    {isPro ? msg('catalog_hint') : msg('once_hint')}
+                  </p>
+                )
               ) : null}
 
               {isFreeVaultQuotaActive && preview.providers.length > 0 && (
@@ -716,7 +754,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                     <div className="pt-1 flex items-center justify-center gap-2.5 flex-wrap">
                       <button
                         type="button"
-                        onClick={handleOpenDashboard}
+                        onClick={() => handleOpenDashboard('empty_vault')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 active:scale-[0.99] text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
                       >
                         <span>{t('cloud.panel_vault_empty_cta')}</span>
