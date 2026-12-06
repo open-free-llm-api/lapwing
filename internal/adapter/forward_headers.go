@@ -2,7 +2,10 @@ package adapter
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode"
 )
@@ -11,18 +14,20 @@ type forwardHeadersKey struct{}
 
 // ForwardHeaders carries sanitized client headers eligible for safe outbound passthrough.
 type ForwardHeaders struct {
-	UserAgent     string
-	AnthropicBeta string
+	UserAgent       string
+	AnthropicBeta   string
+	OpenCodeSession string
 }
 
 // WithForwardHeaders attaches sanitized forward headers to ctx.
-// If both headers are empty after sanitization, ctx is returned unchanged.
+// If all headers are empty after sanitization, ctx is returned unchanged.
 func WithForwardHeaders(ctx context.Context, h ForwardHeaders) context.Context {
 	sanitized := ForwardHeaders{
-		UserAgent:     sanitizeForwardUserAgent(h.UserAgent),
-		AnthropicBeta: sanitizeAnthropicBeta(h.AnthropicBeta),
+		UserAgent:       sanitizeForwardUserAgent(h.UserAgent),
+		AnthropicBeta:   sanitizeAnthropicBeta(h.AnthropicBeta),
+		OpenCodeSession: sanitizeOpenCodeSession(h.OpenCodeSession),
 	}
-	if sanitized.UserAgent == "" && sanitized.AnthropicBeta == "" {
+	if sanitized.UserAgent == "" && sanitized.AnthropicBeta == "" && sanitized.OpenCodeSession == "" {
 		return ctx
 	}
 	if ctx == nil {
@@ -37,6 +42,64 @@ func forwardHeadersFromContext(ctx context.Context) (ForwardHeaders, bool) {
 	}
 	h, ok := ctx.Value(forwardHeadersKey{}).(ForwardHeaders)
 	return h, ok
+}
+
+func sanitizeOpenCodeSession(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 128 {
+		return ""
+	}
+	for _, r := range s {
+		isSafe := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '_' || r == '-' || r == '.' || r == ':'
+		if !isSafe {
+			return ""
+		}
+	}
+	return s
+}
+
+// NeedsOpenCodeSessionHeader reports whether u points to an OpenCode Go endpoint
+// (e.g. https://opencode.ai/zen/go/v1 or https://opencode.ai/inference/go/...)
+// that requires an x-opencode-session header.
+func NeedsOpenCodeSessionHeader(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host != "opencode.ai" && !strings.HasSuffix(host, ".opencode.ai") {
+		return false
+	}
+	p := strings.ToLower(u.Path)
+	return p == "/zen/go" || strings.HasPrefix(p, "/zen/go/") ||
+		p == "/inference/go" || strings.HasPrefix(p, "/inference/go/")
+}
+
+func generateOpenCodeSessionID() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "ses_lapwing_default"
+	}
+	return "ses_lapwing_" + hex.EncodeToString(buf[:])
+}
+
+// ApplyOpenCodeGoHeaders sets x-opencode-session on outbound requests targeting
+// OpenCode Go endpoints, preserving a sanitized client session header when present
+// or generating a valid session ID otherwise. Non-Go endpoints are untouched.
+func ApplyOpenCodeGoHeaders(ctx context.Context, req *http.Request) {
+	if req == nil || req.URL == nil || !NeedsOpenCodeSessionHeader(req.URL) {
+		return
+	}
+	if strings.TrimSpace(req.Header.Get("x-opencode-session")) != "" {
+		return
+	}
+	if h, ok := forwardHeadersFromContext(ctx); ok && h.OpenCodeSession != "" {
+		req.Header.Set("x-opencode-session", h.OpenCodeSession)
+		return
+	}
+	req.Header.Set("x-opencode-session", generateOpenCodeSessionID())
 }
 
 func sanitizeForwardUserAgent(ua string) string {

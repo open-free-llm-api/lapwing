@@ -913,9 +913,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                               : cloudAccount && typeof cloudAccount.vault_imported_count === 'number'
                               ? t('cloud.panel_vault_hint_quota', {
                                   used: cloudAccount.vault_imported_count,
-                                  limit: cloudAccount.vault_free_limit ?? 3,
+                                  limit: cloudAccount.vault_free_limit ?? 5,
                                 })
-                              : t('cloud.panel_vault_hint')}
+                              : t('cloud.panel_vault_hint', { limit: cloudAccount?.vault_free_limit ?? 5 })}
                           </p>
                         </div>
                       </button>

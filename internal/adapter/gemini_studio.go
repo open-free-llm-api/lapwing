@@ -67,6 +67,7 @@ func (a *GoogleAIStudioAdapter) Execute(ctx context.Context, client *http.Client
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyForwardUserAgent(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -102,6 +103,7 @@ func (a *GoogleAIStudioAdapter) ExecuteStream(ctx context.Context, client *http.
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyForwardUserAgent(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {

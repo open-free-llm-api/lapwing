@@ -112,7 +112,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
           .filter((p) => !p.diff_status || p.diff_status === 'new')
           .map((p) => p.id)
         if (mode === 'vault' && !acc.session.is_pro) {
-          const limit = data.vault_free_limit ?? 3
+          const limit = data.vault_free_limit ?? 5
           const boundSet = new Set(data.vault_imported_ids || [])
           const remaining = Math.max(0, limit - boundSet.size)
           const initial: string[] = []
@@ -211,7 +211,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   const claimed = !!account?.catalog_claimed || !!liveSession?.catalog_claimed
 
   const isFreeVaultQuotaActive = mode === 'vault' && !isPro
-  const vaultFreeLimit = isFreeVaultQuotaActive ? (preview?.vault_free_limit ?? 3) : 0
+  const vaultFreeLimit = isFreeVaultQuotaActive ? (preview?.vault_free_limit ?? 5) : 0
   const vaultBoundSet = useMemo(
     () => new Set(preview?.vault_imported_ids || []),
     [preview?.vault_imported_ids]
@@ -411,8 +411,8 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
               <div className="rounded-xl bg-violet-50/60 border border-violet-100 p-4 space-y-2">
                 <p className="text-xs leading-relaxed text-label-slate-700">
                   {mode === 'vault'
-                    ? t('cloud.panel_vault_plus_detail', { limit: preview?.vault_free_limit ?? 3 })
-                    : msg('plus_detail')}
+                    ? t('cloud.panel_vault_plus_detail', { limit: preview?.vault_free_limit ?? account?.vault_free_limit ?? 5 })
+                    : t('cloud.panel_plus_detail', { limit: account?.vault_free_limit ?? preview?.vault_free_limit ?? 5 })}
                 </p>
                 <p className="text-[11px] leading-relaxed text-label-slate-500">{msg('keep_local')}</p>
               </div>

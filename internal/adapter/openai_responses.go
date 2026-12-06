@@ -440,6 +440,7 @@ func (a *OpenAIResponsesAdapter) Execute(ctx context.Context, client *http.Clien
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyForwardUserAgent(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -610,6 +611,7 @@ func (a *OpenAIResponsesAdapter) ExecuteStream(ctx context.Context, client *http
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyForwardUserAgent(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 	httpReq.Header.Set("Accept", "text/event-stream")
 
 	resp, err := client.Do(httpReq)

@@ -673,6 +673,7 @@ func (a *AnthropicMessagesAdapter) Execute(ctx context.Context, client *http.Cli
 	}
 	applyForwardUserAgent(ctx, httpReq)
 	applyForwardAnthropicBeta(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -770,6 +771,7 @@ func (a *AnthropicMessagesAdapter) ExecuteStream(ctx context.Context, client *ht
 	}
 	applyForwardUserAgent(ctx, httpReq)
 	applyForwardAnthropicBeta(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {

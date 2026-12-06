@@ -430,6 +430,7 @@ func (a *OpenAICompatibleAdapter) Execute(ctx context.Context, client *http.Clie
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyForwardUserAgent(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -541,6 +542,7 @@ func (a *OpenAICompatibleAdapter) ExecuteStream(ctx context.Context, client *htt
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyForwardUserAgent(ctx, httpReq)
+	ApplyOpenCodeGoHeaders(ctx, httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {

@@ -1972,7 +1972,20 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   }
 
   // Apply preset and auto-allocate a unique ID (e.g. gcp, gcp-2, gcp-3).
-  const applyPreset = (preset: 'deepseek' | 'openai_chat' | 'openai_responses' | 'openrouter' | 'aistudio' | 'vertex' | 'nvidia' | 'custom') => {
+  const applyPreset = (
+    preset:
+      | 'deepseek'
+      | 'anthropic'
+      | 'openai_chat'
+      | 'openai_responses'
+      | 'openrouter'
+      | 'groq'
+      | 'opencode'
+      | 'aistudio'
+      | 'vertex'
+      | 'nvidia'
+      | 'custom'
+  ) => {
     const setPresetModels = (csv: string) => {
       setFormModels(csv)
       const list = csv.split(',').map((s) => s.trim()).filter(Boolean)
@@ -1984,6 +1997,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         setFormType('openai_chat')
         setFormBaseURL('https://api.deepseek.com/v1')
         setPresetModels('deepseek-chat, deepseek-reasoner')
+        break
+      case 'anthropic':
+        setFormName(nextUniqueProviderName('anthropic'))
+        setFormType('anthropic')
+        setFormBaseURL('https://api.anthropic.com')
+        setPresetModels('claude-sonnet-4-6, claude-haiku-4-5')
         break
       case 'openai_chat':
         setFormName(nextUniqueProviderName('openai-chat'))
@@ -2002,6 +2021,18 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         setFormType('openai_chat')
         setFormBaseURL('https://openrouter.ai/api/v1')
         setPresetModels('anthropic/claude-3.5-sonnet, meta-llama/llama-3.3-70b-instruct')
+        break
+      case 'groq':
+        setFormName(nextUniqueProviderName('groq'))
+        setFormType('openai_chat')
+        setFormBaseURL('https://api.groq.com/openai/v1')
+        setPresetModels('llama-3.3-70b-versatile, openai/gpt-oss-120b')
+        break
+      case 'opencode':
+        setFormName(nextUniqueProviderName('opencode'))
+        setFormType('openai_chat')
+        setFormBaseURL('https://opencode.ai/zen/v1')
+        setPresetModels('big-pickle, deepseek-v4.1-flash-free')
         break
       case 'aistudio':
         setFormName(nextUniqueProviderName('aistudio'))
@@ -3563,9 +3594,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 <div className="flex flex-wrap gap-1.5 pb-2">
                   {[
                     { id: 'deepseek', label: 'DeepSeek' },
+                    { id: 'anthropic', label: 'Anthropic' },
                     { id: 'openai_chat', label: 'OpenAI (Chat)' },
                     { id: 'openai_responses', label: 'OpenAI (Responses)' },
                     { id: 'openrouter', label: 'OpenRouter' },
+                    { id: 'groq', label: 'Groq' },
+                    { id: 'opencode', label: 'OpenCode Zen' },
                     { id: 'aistudio', label: 'AI Studio' },
                     { id: 'vertex', label: 'Vertex AI' },
                     { id: 'nvidia', label: 'NVIDIA NIM' },

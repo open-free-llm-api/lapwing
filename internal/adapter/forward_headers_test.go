@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -273,5 +274,79 @@ func TestAdaptersForwardHeaders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSanitizeOpenCodeSession(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "valid session", in: "  ses_abc123-XYZ.1:2  ", want: "ses_abc123-XYZ.1:2"},
+		{name: "empty", in: "   ", want: ""},
+		{name: "too long", in: strings.Repeat("a", 129), want: ""},
+		{name: "space rejected", in: "ses bad", want: ""},
+		{name: "newline rejected", in: "ses_ok\r\nX-Evil: 1", want: ""},
+		{name: "slash rejected", in: "ses/123", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeOpenCodeSession(tc.in); got != tc.want {
+				t.Fatalf("sanitizeOpenCodeSession(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNeedsOpenCodeSessionHeader(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{"https://opencode.ai/zen/go/v1/chat/completions", true},
+		{"https://opencode.ai/zen/go/v1/models", true},
+		{"https://opencode.ai/inference/go/openai/v1/chat/completions", true},
+		{"https://opencode.ai/inference/go/anthropic/v1/messages", true},
+		{"https://api.opencode.ai/zen/go/v1/chat/completions", true},
+		{"https://opencode.ai/zen/v1/chat/completions", false},
+		{"https://opencode.ai/zen/golden/v1/chat/completions", false},
+		{"https://opencode.ai/inference/openai/v1/chat/completions", false},
+		{"https://evil-opencode.ai/zen/go/v1/chat/completions", false},
+		{"https://api.openai.com/v1/chat/completions", false},
+	}
+	for _, tc := range tests {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q) error: %v", tc.raw, err)
+		}
+		if got := NeedsOpenCodeSessionHeader(u); got != tc.want {
+			t.Fatalf("NeedsOpenCodeSessionHeader(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestApplyOpenCodeGoHeaders(t *testing.T) {
+	// 1. Non-Go endpoint (OpenCode Zen) receives no x-opencode-session even if client sent one.
+	zenReq, _ := http.NewRequest("POST", "https://opencode.ai/zen/v1/chat/completions", nil)
+	ctxWithSess := WithForwardHeaders(context.Background(), ForwardHeaders{OpenCodeSession: "ses_client_42"})
+	ApplyOpenCodeGoHeaders(ctxWithSess, zenReq)
+	if got := zenReq.Header.Get("x-opencode-session"); got != "" {
+		t.Fatalf("OpenCode Zen should not receive x-opencode-session, got %q", got)
+	}
+
+	// 2. OpenCode Go preserves sanitized client x-opencode-session header.
+	goReq1, _ := http.NewRequest("POST", "https://opencode.ai/zen/go/v1/chat/completions", nil)
+	ApplyOpenCodeGoHeaders(ctxWithSess, goReq1)
+	if got := goReq1.Header.Get("x-opencode-session"); got != "ses_client_42" {
+		t.Fatalf("OpenCode Go forwarded session = %q, want %q", got, "ses_client_42")
+	}
+
+	// 3. OpenCode Go auto-generates ses_lapwing_* when client omits the header.
+	goReq2, _ := http.NewRequest("POST", "https://opencode.ai/zen/go/v1/chat/completions", nil)
+	ApplyOpenCodeGoHeaders(context.Background(), goReq2)
+	gotGen := goReq2.Header.Get("x-opencode-session")
+	if !strings.HasPrefix(gotGen, "ses_lapwing_") || len(gotGen) <= len("ses_lapwing_") {
+		t.Fatalf("OpenCode Go auto-generated session = %q, want prefix ses_lapwing_<hex>", gotGen)
 	}
 }

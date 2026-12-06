@@ -508,7 +508,7 @@ func (s *Server) Routes() http.Handler {
 			}
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, X-Target-Provider, X-Provider, X-Gateway-Provider, X-Codex-Version, X-No-Fallback, X-Test")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, x-opencode-session, X-Target-Provider, X-Provider, X-Gateway-Provider, X-Codex-Version, X-No-Fallback, X-Test")
 		w.Header().Set("Access-Control-Expose-Headers", "X-Provider, X-Gateway-Upstream, X-Request-ID")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
@@ -525,8 +525,9 @@ func (s *Server) Routes() http.Handler {
 
 		if isProxyEndpoint {
 			ctx = adapter.WithForwardHeaders(ctx, adapter.ForwardHeaders{
-				UserAgent:     r.Header.Get("User-Agent"),
-				AnthropicBeta: strings.Join(r.Header.Values("anthropic-beta"), ","),
+				UserAgent:       r.Header.Get("User-Agent"),
+				AnthropicBeta:   strings.Join(r.Header.Values("anthropic-beta"), ","),
+				OpenCodeSession: r.Header.Get("x-opencode-session"),
 			})
 		}
 
@@ -3396,6 +3397,7 @@ func (s *Server) handleAPIFetchModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	adapter.ApplyOpenCodeGoHeaders(ctx, httpReq)
 	httpClient := s.client
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 12 * time.Second}
