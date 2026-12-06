@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
@@ -26,10 +29,14 @@ var (
 const (
 	updateCheckCacheTTL     = 6 * time.Hour
 	updateNoReleaseCacheTTL = 1 * time.Hour
-	updateHTTPTimeout       = 8 * time.Second
+	updateHTTPTimeout       = 10 * time.Second
+	updateTotalTimeout      = 24 * time.Second
+	updateRetryDelay        = 150 * time.Millisecond
 	maxUpdateResponseBytes  = 512 << 10
 	maxReleaseNotesRunes    = 1200
 )
+
+var errUpdateNoReleases = errors.New("no releases published")
 
 // SemVer represents a parsed Semantic Versioning 2.0.0 version.
 type SemVer struct {
@@ -237,19 +244,25 @@ type customUpdateFeedPayload struct {
 	Assets       []githubReleaseAsset `json:"assets"`
 }
 
-func (s *Server) resolveUpdateEndpoint() (endpoint string, fallbackReleasePage string) {
+func (s *Server) resolveUpdateEndpoint() (endpoint string, fallbackRedirectURL string, fallbackReleasePage string) {
+	repo := s.resolveReleaseRepo()
+	releasePage := fmt.Sprintf("https://github.com/%s/releases", repo)
 	if s.updateEndpointURL != "" {
-		return s.updateEndpointURL, "https://github.com/" + s.resolveReleaseRepo() + "/releases"
+		return s.updateEndpointURL, s.updateFallbackURL, releasePage
 	}
 	if envURL := strings.TrimSpace(os.Getenv("LAPWING_UPDATE_URL")); envURL != "" {
-		return envURL, "https://github.com/" + s.resolveReleaseRepo() + "/releases"
+		return envURL, s.updateFallbackURL, releasePage
 	}
 	if strings.TrimSpace(UpdateFeedURL) != "" {
-		return strings.TrimSpace(UpdateFeedURL), "https://github.com/" + s.resolveReleaseRepo() + "/releases"
+		return strings.TrimSpace(UpdateFeedURL), s.updateFallbackURL, releasePage
 	}
-	repo := s.resolveReleaseRepo()
+	redirectFallback := s.updateFallbackURL
+	if redirectFallback == "" {
+		redirectFallback = fmt.Sprintf("https://github.com/%s/releases/latest", repo)
+	}
 	return fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo),
-		fmt.Sprintf("https://github.com/%s/releases", repo)
+		redirectFallback,
+		releasePage
 }
 
 func (s *Server) resolveReleaseRepo() string {
@@ -275,6 +288,158 @@ func (s *Server) updateClient() *http.Client {
 		client.Transport = baseClient.Transport
 	}
 	return client
+}
+
+// updateDirectFallbackClient returns a one-shot direct/env-proxy client when the
+// gateway has a custom ProxyURL configured, allowing update checks to recover if
+// a local proxy tunnel drops api.github.com with EOF. Returns nil in test mode
+// (custom updateHTTPClient) or when no custom ProxyURL is configured.
+func (s *Server) updateDirectFallbackClient() (*http.Client, func()) {
+	if s.updateHTTPClient != nil {
+		return nil, func() {}
+	}
+	s.mu.RLock()
+	hasCustomProxy := s.cfg != nil && strings.TrimSpace(s.cfg.ProxyURL) != ""
+	s.mu.RUnlock()
+	if !hasCustomProxy {
+		return nil, func() {}
+	}
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   8 * time.Second,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		DisableKeepAlives:     true,
+	}
+	return &http.Client{Timeout: updateHTTPTimeout, Transport: tr}, tr.CloseIdleConnections
+}
+
+func doUpdateHTTPGet(ctx context.Context, client *http.Client, targetURL, currentVersion string, freshConn, disableRedirect bool) (*http.Response, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, updateHTTPTimeout)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Lapwing/"+currentVersion)
+	req.Header.Set("Accept", "application/vnd.github+json, application/json")
+	if freshConn {
+		req.Close = true
+	}
+	execClient := client
+	if disableRedirect {
+		cloned := *client
+		cloned.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		execClient = &cloned
+	}
+	resp, err := execClient.Do(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelOnCloseReadCloser{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type cancelOnCloseReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnCloseReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}
+
+func fetchUpdateJSON(ctx context.Context, client *http.Client, endpoint, currentVersion, fallbackReleasePage string) (version, releaseURL, downloadURL, notes, publishedAt string, statusCode int, err error) {
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", "", "", "", "", 0, ctx.Err()
+			case <-time.After(updateRetryDelay):
+			}
+		}
+		resp, err = doUpdateHTTPGet(ctx, client, endpoint, currentVersion, attempt > 0, false)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return "", "", "", "", "", 0, err
+		}
+	}
+	if err != nil {
+		return "", "", "", "", "", 0, err
+	}
+	defer resp.Body.Close()
+	statusCode = resp.StatusCode
+
+	if resp.StatusCode == http.StatusNotFound {
+		return "", "", "", "", "", statusCode, errUpdateNoReleases
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", "", "", "", statusCode, fmt.Errorf("update server returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpdateResponseBytes))
+	if err != nil {
+		return "", "", "", "", "", statusCode, err
+	}
+	version, releaseURL, downloadURL, notes, publishedAt, err = parseUpdatePayload(body, fallbackReleasePage)
+	return version, releaseURL, downloadURL, notes, publishedAt, statusCode, err
+}
+
+func fetchUpdateFromGitHubRedirect(ctx context.Context, client *http.Client, redirectURL, currentVersion, fallbackReleasePage string) (version, releaseURL, downloadURL string, err error) {
+	resp, err := doUpdateHTTPGet(ctx, client, redirectURL, currentVersion, true, true)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode == http.StatusNotFound {
+		return "", "", "", errUpdateNoReleases
+	}
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return "", "", "", fmt.Errorf("release redirect returned HTTP %d", resp.StatusCode)
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return "", "", "", fmt.Errorf("release redirect missing Location header")
+	}
+	resolvedURL := loc
+	if base, bErr := url.Parse(redirectURL); bErr == nil {
+		if parsedLoc, lErr := url.Parse(loc); lErr == nil {
+			resolvedURL = base.ResolveReference(parsedLoc).String()
+		}
+	}
+	const tagMarker = "/releases/tag/"
+	idx := strings.Index(resolvedURL, tagMarker)
+	if idx < 0 {
+		if strings.HasSuffix(strings.TrimRight(resolvedURL, "/"), "/releases") {
+			return "", "", "", errUpdateNoReleases
+		}
+		return "", "", "", fmt.Errorf("release redirect did not resolve to a tag")
+	}
+	tag := resolvedURL[idx+len(tagMarker):]
+	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
+		tag = tag[:q]
+	}
+	tag = strings.TrimSpace(tag)
+	if _, pErr := ParseSemVer(tag); pErr != nil {
+		return "", "", "", fmt.Errorf("invalid release tag %q: %w", tag, pErr)
+	}
+	ver := strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
+	if resolvedURL == "" {
+		resolvedURL = fallbackReleasePage
+	}
+	return ver, resolvedURL, resolvedURL, nil
 }
 
 func selectPlatformDownloadURL(assets []githubReleaseAsset, goos, goarch, fallback string) string {
@@ -346,7 +511,7 @@ func (s *Server) CheckForUpdates(ctx context.Context, force bool) UpdateCheckRes
 	}
 	s.updateMu.Unlock()
 
-	endpoint, fallbackReleasePage := s.resolveUpdateEndpoint()
+	endpoint, fallbackRedirectURL, fallbackReleasePage := s.resolveUpdateEndpoint()
 	res := UpdateCheckResult{
 		CurrentVersion: current,
 		Channel:        channel,
@@ -355,41 +520,54 @@ func (s *Server) CheckForUpdates(ctx context.Context, force bool) UpdateCheckRes
 		CheckedAt:      now.Format(time.RFC3339),
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, updateHTTPTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, updateTotalTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		res.Error = "invalid update endpoint"
-		return res
-	}
-	req.Header.Set("User-Agent", "Lapwing/"+current)
-	req.Header.Set("Accept", "application/vnd.github+json, application/json")
 
-	resp, err := s.updateClient().Do(req)
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
-	defer resp.Body.Close()
+	primaryClient := s.updateClient()
+	directClient, cleanupDirect := s.updateDirectFallbackClient()
+	defer cleanupDirect()
 
-	if resp.StatusCode == http.StatusNotFound {
+	latestVersion, releaseURL, downloadURL, notes, publishedAt, statusCode, err := fetchUpdateJSON(
+		reqCtx, primaryClient, endpoint, current, fallbackReleasePage,
+	)
+
+	// If the configured proxy dropped the connection (e.g. EOF / TLS reset), retry once via direct/env transport.
+	if err != nil && statusCode == 0 && directClient != nil && reqCtx.Err() == nil {
+		latestVersion, releaseURL, downloadURL, notes, publishedAt, statusCode, err = fetchUpdateJSON(
+			reqCtx, directClient, endpoint, current, fallbackReleasePage,
+		)
+	}
+
+	if errors.Is(err, errUpdateNoReleases) {
 		res.Status = "no_releases"
 		res.UpdateAvailable = false
 		s.storeUpdateCache(res, now)
 		return res
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		res.Error = fmt.Sprintf("update server returned HTTP %d", resp.StatusCode)
-		return res
+
+	// If GitHub REST API fails (network EOF, 403/429 rate limit, or 5xx), fall back to
+	// github.com/<repo>/releases/latest 302 redirect which has no API rate limit.
+	if err != nil && fallbackRedirectURL != "" && reqCtx.Err() == nil &&
+		(statusCode == 0 || statusCode == http.StatusForbidden || statusCode == http.StatusTooManyRequests || statusCode >= 500) {
+		if rVer, rRelURL, rDlURL, rErr := fetchUpdateFromGitHubRedirect(reqCtx, primaryClient, fallbackRedirectURL, current, fallbackReleasePage); rErr == nil {
+			latestVersion, releaseURL, downloadURL, notes, publishedAt, err = rVer, rRelURL, rDlURL, "", "", nil
+		} else if errors.Is(rErr, errUpdateNoReleases) {
+			res.Status = "no_releases"
+			res.UpdateAvailable = false
+			s.storeUpdateCache(res, now)
+			return res
+		} else if directClient != nil && reqCtx.Err() == nil {
+			if rVer, rRelURL, rDlURL, dErr := fetchUpdateFromGitHubRedirect(reqCtx, directClient, fallbackRedirectURL, current, fallbackReleasePage); dErr == nil {
+				latestVersion, releaseURL, downloadURL, notes, publishedAt, err = rVer, rRelURL, rDlURL, "", "", nil
+			} else if errors.Is(dErr, errUpdateNoReleases) {
+				res.Status = "no_releases"
+				res.UpdateAvailable = false
+				s.storeUpdateCache(res, now)
+				return res
+			}
+		}
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpdateResponseBytes))
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
-
-	latestVersion, releaseURL, downloadURL, notes, publishedAt, err := parseUpdatePayload(body, fallbackReleasePage)
 	if err != nil {
 		res.Error = err.Error()
 		return res

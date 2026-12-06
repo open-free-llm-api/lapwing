@@ -170,3 +170,63 @@ func TestCheckForUpdatesNoReleasesAndUpToDate(t *testing.T) {
 		t.Fatalf("expected up_to_date for custom feed, got %+v", resSame)
 	}
 }
+
+func TestCheckForUpdatesRetriesEOFAndFallsBackToRedirect(t *testing.T) {
+	origVersion := Version
+	Version = "0.1.0"
+	defer func() { Version = origVersion }()
+
+	// 1. First attempt drops connection (EOF); retry with fresh connection succeeds.
+	var attempts atomic.Int32
+	tsFlaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v0.1.1",
+			"html_url": "https://github.com/open-free-llm-api/lapwing/releases/tag/v0.1.1",
+			"body":     "Bug fixes",
+		})
+	}))
+	defer tsFlaky.Close()
+
+	srvFlaky := &Server{updateEndpointURL: tsFlaky.URL, updateHTTPClient: tsFlaky.Client()}
+	resFlaky := srvFlaky.CheckForUpdates(context.Background(), true)
+	if resFlaky.Status != "update_available" || resFlaky.LatestVersion != "0.1.1" {
+		t.Fatalf("expected retry to recover from EOF, got %+v", resFlaky)
+	}
+	if attempts.Load() != 2 {
+		t.Errorf("expected 2 attempts on EOF retry, got %d", attempts.Load())
+	}
+
+	// 2. Primary API returns 403 rate limit; falls back to GitHub /releases/latest 302 redirect.
+	ts403 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer ts403.Close()
+
+	tsRedirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://github.com/open-free-llm-api/lapwing/releases/tag/v0.1.2")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer tsRedirect.Close()
+
+	srvFallback := &Server{
+		updateEndpointURL: ts403.URL,
+		updateFallbackURL: tsRedirect.URL,
+		updateHTTPClient:  ts403.Client(),
+	}
+	resFallback := srvFallback.CheckForUpdates(context.Background(), true)
+	if resFallback.Status != "update_available" || resFallback.LatestVersion != "0.1.2" {
+		t.Fatalf("expected 302 redirect fallback to succeed on 403, got %+v", resFallback)
+	}
+	if resFallback.ReleaseURL != "https://github.com/open-free-llm-api/lapwing/releases/tag/v0.1.2" {
+		t.Errorf("unexpected fallback ReleaseURL: %q", resFallback.ReleaseURL)
+	}
+}

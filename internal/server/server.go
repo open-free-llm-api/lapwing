@@ -83,6 +83,7 @@ type Server struct {
 	updateCheckedAt   time.Time
 	updateHTTPClient  *http.Client
 	updateEndpointURL string
+	updateFallbackURL string
 	mu                sync.RWMutex
 }
 
