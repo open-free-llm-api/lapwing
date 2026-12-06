@@ -386,3 +386,71 @@ func TestAccountSwitchPreventsStaleRefreshOverwrite(t *testing.T) {
 		t.Fatalf("stale Account A response corrupted Account B session: %+v", st)
 	}
 }
+
+func TestFetchSyncProRequiredMetadataAndDeprecatedWireContract(t *testing.T) {
+	var gotSyncAPIVersion string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/gateway/sync" {
+			gotSyncAPIVersion = r.Header.Get(catalogAPIVersionHeader)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":                      "FreeLLM Plus is required to sync new model updates and unlock all curated providers.",
+				"code":                       "pro_required",
+				"reason":                     "catalog_update_requires_plus",
+				"has_catalog_changes":        true,
+				"added_providers_count":      2,
+				"added_models_count":         5,
+				"deprecated_models_count":    1,
+				"deprecated_providers_count": 1,
+				"free_catalog_slugs":         []string{"nvidia-nim", "openrouter"},
+				"free_provider_count":        2,
+				"plus_provider_count":        17,
+				"vault_free_limit":           5,
+				"vault_imported_ids":         []string{"k1", "k2"},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(openTestDB(t), srv.Client())
+	mgr.SetBaseURL(srv.URL)
+	mgr.session = Session{LoggedIn: true, Token: "tok-sync", UserID: "u1", IsPro: true, Plan: "pro"}
+
+	_, _, err := mgr.FetchSync(context.Background())
+	if gotSyncAPIVersion != "2" {
+		t.Fatalf("expected %s=2 on FetchSync, got %q", catalogAPIVersionHeader, gotSyncAPIVersion)
+	}
+	if !errors.Is(err, ErrProRequired) {
+		t.Fatalf("expected ErrProRequired, got %v", err)
+	}
+	var proErr *ProRequiredError
+	if !errors.As(err, &proErr) {
+		t.Fatalf("expected *ProRequiredError, got %T", err)
+	}
+	if proErr.Reason != "catalog_update_requires_plus" || proErr.VaultFreeLimit != 5 || len(proErr.VaultImportedIDs) != 2 {
+		t.Fatalf("expected reason=catalog_update_requires_plus + vault_free_limit=5, got %+v", proErr)
+	}
+	meta := proErr.SyncMeta()
+	if meta.HasCatalogChanges == nil || !*meta.HasCatalogChanges ||
+		meta.AddedProvidersCount != 2 || meta.AddedModelsCount != 5 || meta.DeprecatedModelsCount != 1 || meta.DeprecatedProvidersCount != 1 ||
+		len(meta.FreeCatalogSlugs) != 2 || meta.FreeProviderCount != 2 || meta.PlusProviderCount != 17 ||
+		meta.VaultRequiresPlus != nil {
+		t.Fatalf("unexpected ProRequiredError SyncMeta: %+v", meta)
+	}
+	if mgr.Status().IsPro {
+		t.Fatal("expected session downgraded to free after 403 FetchSync")
+	}
+
+	// Verify CloudProvider deprecated fields & SyncResponse not_modified wire serialization.
+	raw := `{"catalog_version":"2026-12-07","not_modified":true,"providers":[{"cloud_id":"curated:nvidia-nim","slug":"nvidia-nim","name":"NVIDIA NIM","source":"freellm_curated","gateway_type":"openai_chat","base_url":"https://integrate.api.nvidia.com/v1","model_ids":["m-new"],"deprecated_model_ids":["m-old"],"provider_deprecated":true}]}`
+	var decoded SyncResponse
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("unmarshal SyncResponse failed: %v", err)
+	}
+	if !decoded.NotModified || len(decoded.Providers) != 1 || !decoded.Providers[0].ProviderDeprecated || len(decoded.Providers[0].DeprecatedModelIDs) != 1 || decoded.Providers[0].DeprecatedModelIDs[0] != "m-old" {
+		t.Fatalf("unexpected decoded SyncResponse: %+v", decoded)
+	}
+}

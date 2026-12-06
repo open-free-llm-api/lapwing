@@ -39,31 +39,142 @@ func classifyCloudTransportError(ctx context.Context, err error) error {
 }
 
 type AccountState struct {
-	Account            *CloudAccount `json:"account"`
-	CatalogClaimed     bool          `json:"catalog_claimed"`
-	CatalogVersion     string        `json:"catalog_version"`
-	ClaimedAt          string        `json:"claimed_at"`
-	VaultFreeLimit     int           `json:"vault_free_limit,omitempty"`
-	VaultImportedCount int           `json:"vault_imported_count,omitempty"`
+	Account                  *CloudAccount `json:"account"`
+	CatalogClaimed           bool          `json:"catalog_claimed"`
+	CatalogVersion           string        `json:"catalog_version,omitempty"`
+	ClaimedAt                string        `json:"claimed_at,omitempty"`
+	LastCatalogSyncAt        string        `json:"last_catalog_sync_at,omitempty"`
+	CanFreeSync              *bool         `json:"can_free_sync,omitempty"`
+	HasCatalogChanges        *bool         `json:"has_catalog_changes,omitempty"`
+	AddedProvidersCount      int           `json:"added_providers_count,omitempty"`
+	AddedModelsCount         int           `json:"added_models_count,omitempty"`
+	DeprecatedModelsCount    int           `json:"deprecated_models_count,omitempty"`
+	DeprecatedProvidersCount int           `json:"deprecated_providers_count,omitempty"`
+	FreeCatalogSlugs         []string      `json:"free_catalog_slugs,omitempty"`
+	FreeProviderCount        int           `json:"free_provider_count,omitempty"`
+	PlusProviderCount        int           `json:"plus_provider_count,omitempty"`
+	TotalProviderCount       int           `json:"total_provider_count,omitempty"`
+	TotalModelCount          int           `json:"total_model_count,omitempty"`
+	VaultRequiresPlus        *bool         `json:"vault_requires_plus,omitempty"`
+	VaultFreeLimit           int           `json:"vault_free_limit,omitempty"`
+	VaultImportedCount       int           `json:"vault_imported_count,omitempty"`
+	VaultImportedIDs         []string      `json:"vault_imported_ids,omitempty"`
 }
+
+func (a AccountState) SyncMeta() CatalogSyncMeta {
+	return CatalogSyncMeta{
+		CatalogVersion:           a.CatalogVersion,
+		LastCatalogSyncAt:        a.LastCatalogSyncAt,
+		CanFreeSync:              a.CanFreeSync,
+		HasCatalogChanges:        a.HasCatalogChanges,
+		AddedProvidersCount:      a.AddedProvidersCount,
+		AddedModelsCount:         a.AddedModelsCount,
+		DeprecatedModelsCount:    a.DeprecatedModelsCount,
+		DeprecatedProvidersCount: a.DeprecatedProvidersCount,
+		FreeCatalogSlugs:         a.FreeCatalogSlugs,
+		FreeProviderCount:        a.FreeProviderCount,
+		PlusProviderCount:        a.PlusProviderCount,
+		TotalProviderCount:       a.TotalProviderCount,
+		TotalModelCount:          a.TotalModelCount,
+		VaultRequiresPlus:        a.VaultRequiresPlus,
+	}
+}
+
 type ResourceSummary struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	BaseURL      string `json:"base_url"`
-	ModelCount   *int   `json:"model_count,omitempty"`
-	DiffStatus   string `json:"diff_status,omitempty"`
-	LocalName    string `json:"local_name,omitempty"`
-	LocalBaseURL string `json:"local_base_url,omitempty"`
+	ID                 string   `json:"id"`
+	Slug               string   `json:"slug,omitempty"`
+	Name               string   `json:"name"`
+	BaseURL            string   `json:"base_url,omitempty"`
+	ModelCount         *int     `json:"model_count,omitempty"`
+	FreeEligible       *bool    `json:"free_eligible,omitempty"`
+	Models             []string `json:"models,omitempty"`
+	AddedModels        []string `json:"added_models,omitempty"`
+	DeprecatedModels   []string `json:"deprecated_models,omitempty"`
+	ProviderDeprecated bool     `json:"provider_deprecated,omitempty"`
+	DiffStatus         string   `json:"diff_status,omitempty"`
+	LocalName          string   `json:"local_name,omitempty"`
+	LocalBaseURL       string   `json:"local_base_url,omitempty"`
 }
+
 type ResourcePreview struct {
-	Kind                string            `json:"kind"`
-	CatalogVersion      string            `json:"catalog_version"`
-	LocalCatalogVersion string            `json:"local_catalog_version,omitempty"`
-	CatalogClaimed      bool              `json:"catalog_claimed"`
-	LocalOnlyCount      int               `json:"local_only_count,omitempty"`
-	VaultFreeLimit      int               `json:"vault_free_limit,omitempty"`
-	VaultImportedIDs    []string          `json:"vault_imported_ids,omitempty"`
-	Providers           []ResourceSummary `json:"providers"`
+	Kind                     string            `json:"kind"`
+	CatalogVersion           string            `json:"catalog_version,omitempty"`
+	LocalCatalogVersion      string            `json:"local_catalog_version,omitempty"`
+	CatalogClaimed           bool              `json:"catalog_claimed"`
+	LastCatalogSyncAt        string            `json:"last_catalog_sync_at,omitempty"`
+	CanFreeSync              *bool             `json:"can_free_sync,omitempty"`
+	HasCatalogChanges        *bool             `json:"has_catalog_changes,omitempty"`
+	AddedProvidersCount      int               `json:"added_providers_count,omitempty"`
+	AddedModelsCount         int               `json:"added_models_count,omitempty"`
+	DeprecatedModelsCount    int               `json:"deprecated_models_count,omitempty"`
+	DeprecatedProvidersCount int               `json:"deprecated_providers_count,omitempty"`
+	FreeCatalogSlugs         []string          `json:"free_catalog_slugs,omitempty"`
+	FreeProviderCount        int               `json:"free_provider_count,omitempty"`
+	PlusProviderCount        int               `json:"plus_provider_count,omitempty"`
+	TotalProviderCount       int               `json:"total_provider_count,omitempty"`
+	TotalModelCount          int               `json:"total_model_count,omitempty"`
+	VaultRequiresPlus        *bool             `json:"vault_requires_plus,omitempty"`
+	LocalOnlyCount           int               `json:"local_only_count,omitempty"`
+	VaultFreeLimit           int               `json:"vault_free_limit,omitempty"`
+	VaultImportedIDs         []string          `json:"vault_imported_ids,omitempty"`
+	Providers                []ResourceSummary `json:"providers"`
+}
+
+func (p ResourcePreview) SyncMeta() CatalogSyncMeta {
+	return CatalogSyncMeta{
+		CatalogVersion:           p.CatalogVersion,
+		LastCatalogSyncAt:        p.LastCatalogSyncAt,
+		CanFreeSync:              p.CanFreeSync,
+		HasCatalogChanges:        p.HasCatalogChanges,
+		AddedProvidersCount:      p.AddedProvidersCount,
+		AddedModelsCount:         p.AddedModelsCount,
+		DeprecatedModelsCount:    p.DeprecatedModelsCount,
+		DeprecatedProvidersCount: p.DeprecatedProvidersCount,
+		FreeCatalogSlugs:         p.FreeCatalogSlugs,
+		FreeProviderCount:        p.FreeProviderCount,
+		PlusProviderCount:        p.PlusProviderCount,
+		TotalProviderCount:       p.TotalProviderCount,
+		TotalModelCount:          p.TotalModelCount,
+		VaultRequiresPlus:        p.VaultRequiresPlus,
+	}
+}
+
+// parseProRequiredError extracts only allowlisted structured metadata from a
+// 402/403 JSON response without ever surfacing raw upstream error bodies.
+func parseProRequiredError(body io.Reader) error {
+	proErr := &ProRequiredError{Code: "pro_required"}
+	if body == nil {
+		return proErr
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, (64<<10)+1))
+	if err != nil || len(raw) == 0 || len(raw) > 64<<10 {
+		return proErr
+	}
+	var parsed ProRequiredError
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return proErr
+	}
+	parsed.Code = strings.TrimSpace(parsed.Code)
+	if parsed.Code == "" {
+		parsed.Code = "pro_required"
+	}
+	parsed.Reason = strings.TrimSpace(parsed.Reason)
+	parsed.Message = strings.TrimSpace(parsed.Message)
+	if runes := []rune(parsed.Message); len(runes) > 512 {
+		parsed.Message = string(runes[:512])
+	}
+	parsed.CatalogVersion = strings.TrimSpace(parsed.CatalogVersion)
+	parsed.LastCatalogSyncAt = strings.TrimSpace(parsed.LastCatalogSyncAt)
+	if len(parsed.FreeCatalogSlugs) > 0 {
+		cleaned := make([]string, 0, len(parsed.FreeCatalogSlugs))
+		for _, slug := range parsed.FreeCatalogSlugs {
+			if s := strings.TrimSpace(slug); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		parsed.FreeCatalogSlugs = cleaned
+	}
+	return &parsed
 }
 
 // resourceRequest never returns upstream error bodies, which can contain credentials.
@@ -88,6 +199,7 @@ func (m *Manager) resourceRequest(ctx context.Context, method, path string, body
 	}
 	req.Header.Set("Authorization", "Bearer "+sess.Token)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(catalogAPIVersionHeader, catalogAPIVersion)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, classifyCloudTransportError(ctx, err)
@@ -104,7 +216,7 @@ func (m *Manager) resourceRequest(ctx context.Context, method, path string, body
 		return "", 0, ErrSessionRevoked
 	}
 	if resp.StatusCode == 402 || resp.StatusCode == 403 {
-		return "", 0, ErrProRequired
+		return "", 0, parseProRequiredError(resp.Body)
 	}
 	if resp.StatusCode != 200 {
 		return "", 0, fmt.Errorf("cloud request failed (HTTP %d)", resp.StatusCode)
@@ -149,17 +261,79 @@ func (m *Manager) RefreshAccount(ctx context.Context) (*AccountState, error) {
 	}
 	return &result, nil
 }
+// FetchPublicCatalog fetches the unauthenticated public curated catalog summary from FreeLLM.net.
+// Never requires a logged-in session and never returns raw upstream error bodies.
+func (m *Manager) FetchPublicCatalog(ctx context.Context) (*ResourcePreview, error) {
+	m.mu.Lock()
+	base, client := m.baseURL, m.httpClient
+	m.mu.Unlock()
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/api/v1/gateway/public-catalog", nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid cloud endpoint")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set(catalogAPIVersionHeader, catalogAPIVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, classifyCloudTransportError(reqCtx, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("cloud request failed (HTTP %d)", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
+	if err != nil || len(data) > 8<<20 {
+		return nil, fmt.Errorf("invalid cloud response")
+	}
+	var result ResourcePreview
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("invalid cloud response")
+	}
+	result.Kind = "catalog"
+	if result.Providers == nil {
+		result.Providers = []ResourceSummary{}
+	}
+	for i := range result.Providers {
+		if result.Providers[i].FreeEligible != nil && !*result.Providers[i].FreeEligible {
+			result.Providers[i].Slug = ""
+			result.Providers[i].BaseURL = ""
+			result.Providers[i].Models = nil
+			result.Providers[i].AddedModels = nil
+			result.Providers[i].DeprecatedModels = nil
+		}
+	}
+	return &result, nil
+}
+
 func (m *Manager) PreviewResources(ctx context.Context, kind string) (*ResourcePreview, error) {
+	return m.PreviewResourcesWithOptions(ctx, kind, false)
+}
+func (m *Manager) PreviewResourcesWithOptions(ctx context.Context, kind string, restore bool) (*ResourcePreview, error) {
 	if kind != "catalog" && kind != "vault" {
 		return nil, fmt.Errorf("invalid resource kind")
 	}
+	path := "/api/v1/gateway/resources?kind=" + kind
+	if restore {
+		path += "&restore=1"
+	}
 	var result ResourcePreview
-	if _, _, err := m.resourceRequest(ctx, "GET", "/api/v1/gateway/resources?kind="+kind, nil, &result); err != nil {
+	if _, _, err := m.resourceRequest(ctx, "GET", path, nil, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
 }
 func (m *Manager) ImportResources(ctx context.Context, kind, mode string, ids []string) (*SyncResponse, error) {
+	if kind != "catalog" && kind != "vault" {
+		return nil, fmt.Errorf("invalid resource kind")
+	}
+	if kind == "catalog" && mode != "claim" && mode != "update" && mode != "restore" {
+		return nil, fmt.Errorf("invalid catalog mode")
+	}
 	var result SyncResponse
 	if _, _, err := m.resourceRequest(ctx, "POST", "/api/v1/gateway/resources", map[string]any{"kind": kind, "mode": mode, "ids": ids}, &result); err != nil {
 		return nil, err
@@ -262,6 +436,9 @@ func AnnotateResourcePreview(preview *ResourcePreview, curCfg *config.Config, ui
 	for i := range preview.Providers {
 		item := &preview.Providers[i]
 		idx := matchProvider(item.ID)
+		if idx < 0 && item.Slug != "" {
+			idx = matchProvider(item.Slug)
+		}
 		if idx < 0 {
 			item.DiffStatus = "new"
 			continue
@@ -305,7 +482,7 @@ func ValidateCatalogSyncShrinkage(curCfg *config.Config, incoming []CloudProvide
 	}
 	incomingCurated := 0
 	for _, cp := range incoming {
-		if normalizeCloudSource(cp.Source) == config.SourceFreeLLMCurated {
+		if normalizeCloudSource(cp.Source) == config.SourceFreeLLMCurated && !cp.ProviderDeprecated {
 			incomingCurated++
 		}
 	}

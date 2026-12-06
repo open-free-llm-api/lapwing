@@ -1800,12 +1800,17 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       const isEnabled = rawConfig.active_providers == null ? true : activeRank !== -1
 
       const statusEntries = p.model_status ? Object.values(p.model_status) : []
+      const nonDeprecatedStatusEntries = statusEntries.filter(
+        (st) => !(st.available === false && st.error?.startsWith('cloud_deprecated:'))
+      )
       let derivedStatus: 'normal' | 'error' | 'untested' = 'untested'
       if (isGcp && !hasCredentials) {
         derivedStatus = 'error'
-      } else if (statusEntries.length > 0) {
-        const anyAvail = statusEntries.some((st) => st.available !== false)
+      } else if (nonDeprecatedStatusEntries.length > 0) {
+        const anyAvail = nonDeprecatedStatusEntries.some((st) => st.available !== false)
         derivedStatus = anyAvail ? 'normal' : 'error'
+      } else if (statusEntries.length > 0 && availableModelsCount === 0 && (p.models?.length ?? 0) > 0) {
+        derivedStatus = 'error'
       }
 
       return {
@@ -3354,7 +3359,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                           <div className="flex items-center gap-2 min-w-0 pr-2">
                             <span
                               className={`w-2 h-2 rounded-full shrink-0 ${!item.enabled
-                                ? 'bg-slate-300'
+                                ? item.error?.startsWith('cloud_deprecated:')
+                                  ? 'bg-amber-400'
+                                  : 'bg-slate-300'
                                 : item.status === 'success'
                                   ? 'bg-emerald-500 shadow-xs shadow-emerald-500/50'
                                   : item.status === 'skipped'
@@ -3386,7 +3393,14 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                                     <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" /> {t('providers.status_probing')}
                                   </span>
                                 ) : !item.enabled ? (
-                                  item.status === 'error' && item.error ? (
+                                  item.error?.startsWith('cloud_deprecated:') ? (
+                                    <span
+                                      className="text-label-amber-700 font-medium truncate"
+                                      title={t('cloud.model_deprecated_tooltip')}
+                                    >
+                                      {t('cloud.model_deprecated_badge')}
+                                    </span>
+                                  ) : item.status === 'error' && item.error ? (
                                     <span className="text-label-rose-600 font-medium truncate" title={item.error}>
                                       {item.error.slice(0, 24)}
                                     </span>

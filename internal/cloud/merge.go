@@ -3,8 +3,14 @@ package cloud
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/open-free-llm-api/lapwing/internal/config"
+)
+
+const (
+	CloudDeprecatedErrorPrefix  = "cloud_deprecated:"
+	CloudDeprecatedErrorMessage = "cloud_deprecated: Retired in FreeLLM directory (auto-disabled)"
 )
 
 func normalizeCloudSource(raw string) string {
@@ -34,10 +40,11 @@ func collectModelIDsAndQuotas(cp CloudProvider) ([]string, map[string]config.Quo
 
 	for _, m := range cp.Models {
 		id := strings.TrimSpace(m.ID)
-		if id == "" || seen[id] {
+		lower := strings.ToLower(id)
+		if id == "" || seen[lower] {
 			continue
 		}
-		seen[id] = true
+		seen[lower] = true
 		models = append(models, id)
 		if m.QuotaSpec != nil {
 			if quotas == nil {
@@ -48,16 +55,67 @@ func collectModelIDsAndQuotas(cp CloudProvider) ([]string, map[string]config.Quo
 	}
 	for _, raw := range cp.ModelIDs {
 		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] {
+		lower := strings.ToLower(id)
+		if id == "" || seen[lower] {
 			continue
 		}
-		seen[id] = true
+		seen[lower] = true
 		models = append(models, id)
 	}
 	if models == nil {
 		models = []string{}
 	}
 	return models, quotas
+}
+
+func collectDeprecatedModelIDs(raw []string) ([]string, map[string]bool) {
+	seen := make(map[string]bool, len(raw))
+	var out []string
+	for _, item := range raw {
+		id := strings.TrimSpace(item)
+		lower := strings.ToLower(id)
+		if id == "" || seen[lower] {
+			continue
+		}
+		seen[lower] = true
+		out = append(out, id)
+	}
+	return out, seen
+}
+
+func deactivateProvider(cfg *config.Config, targetName string) bool {
+	if cfg == nil || targetName == "" {
+		return false
+	}
+	if cfg.ActiveProviders == nil {
+		found := false
+		nextActive := make([]string, 0, len(cfg.Providers))
+		for _, prov := range cfg.Providers {
+			if strings.EqualFold(prov.Name, targetName) {
+				found = true
+				continue
+			}
+			nextActive = append(nextActive, prov.Name)
+		}
+		if !found {
+			return false
+		}
+		cfg.ActiveProviders = nextActive
+		return true
+	}
+	removed := false
+	nextActive := make([]string, 0, len(cfg.ActiveProviders))
+	for _, name := range cfg.ActiveProviders {
+		if strings.EqualFold(name, targetName) {
+			removed = true
+			continue
+		}
+		nextActive = append(nextActive, name)
+	}
+	if removed {
+		cfg.ActiveProviders = nextActive
+	}
+	return removed
 }
 
 // MergeCloudProviders merges cloud-synced providers into curCfg losslessly:
@@ -81,7 +139,9 @@ func MergeCloudProviders(curCfg *config.Config, cloudProviders []CloudProvider) 
 
 	for _, p := range next.Providers {
 		if !p.IsCloudManaged() {
-			p.Source = config.SourceManual
+			if strings.TrimSpace(p.Source) == "" {
+				p.Source = config.SourceManual
+			}
 			manualProviders = append(manualProviders, p)
 			manualNames[strings.ToLower(strings.TrimSpace(p.Name))] = true
 			continue
@@ -300,52 +360,160 @@ func cleanCloudLabel(name, displayName string) string {
 	return lbl
 }
 
-// UpsertImportedProviders preserves all unrelated/local entries, active toggles and
-// credentials added locally to catalog entries. Vault identities are account-scoped.
+// UpsertImportedProviders performs non-destructive, model-level sync for cloud-managed providers:
+//   - Local manual and imported providers are never touched.
+//   - Locally edited cloud providers (changed BaseURL or Type) are never modified.
+//   - Existing cloud providers preserve all existing models, add newly listed active models,
+//     clear stale cloud_deprecated flags for re-activated models, auto-disable explicitly
+//     deprecated models already present on the provider, and deactivate deprecated cloud providers
+//     without deleting provider entries or user keys.
+//   - Vault identities are account-scoped.
 func UpsertImportedProviders(cur *config.Config, incoming []CloudProvider, uid string) (*config.Config, SyncResult) {
 	next := cur.Clone()
 	if next == nil {
 		next = &config.Config{}
 	}
 	res := SyncResult{Success: true}
+	now := time.Now().Unix()
+
 	for _, cp := range incoming {
 		source := normalizeCloudSource(cp.Source)
-		id := cp.CloudID
+		id := strings.TrimSpace(cp.CloudID)
 		if id == "" {
 			continue
 		}
 		if source == config.SourceFreeLLMVault {
 			id = uid + ":" + id
-			res.VaultCount++
-		} else {
-			res.CuratedCount++
 		}
+
 		idx := -1
 		for i, p := range next.Providers {
-			if p.CloudID == id && p.EffectiveSource() == source {
+			if strings.TrimSpace(p.CloudID) == id && p.EffectiveSource() == source {
 				idx = i
 				break
 			}
 		}
-		_, quotas := collectModelIDsAndQuotas(cp)
+
+		// Never create a brand-new already-deprecated cloud provider.
+		if idx < 0 && cp.ProviderDeprecated {
+			continue
+		}
+
+		if source == config.SourceFreeLLMVault {
+			res.VaultCount++
+		} else {
+			res.CuratedCount++
+		}
+
+		modelIDs, quotas := collectModelIDsAndQuotas(cp)
+		deprecatedIDs, deprecatedSet := collectDeprecatedModelIDs(cp.DeprecatedModelIDs)
+
 		if idx >= 0 {
 			p := &next.Providers[idx]
-			// A locally edited destination is not allowed to receive refreshed Vault credentials.
-			if p.BaseURL != cp.BaseURL || p.Type != resolveGatewayType(cp) {
+			// A locally edited cloud provider must not be overwritten or receive refreshed credentials.
+			localURL := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+			cloudURL := strings.TrimRight(strings.TrimSpace(cp.BaseURL), "/")
+			if cp.ProviderDeprecated {
+				if cloudURL != "" && localURL != cloudURL {
+					continue
+				}
+				if (strings.TrimSpace(cp.GatewayType) != "" || strings.TrimSpace(cp.Type) != "") && p.Type != resolveGatewayType(cp) {
+					continue
+				}
+			} else if localURL != cloudURL || p.Type != resolveGatewayType(cp) {
 				continue
 			}
-			// Preserve locally fetched model lists; only sync quotas, label, and Vault credentials.
-			p.ModelQuotas = quotas
-			p.Label = cleanCloudLabel(p.Name, cp.DisplayName)
-			if source == config.SourceFreeLLMVault {
+
+			existingKeysByLower := make(map[string][]string, len(p.Models))
+			for _, existing := range p.Models {
+				lower := strings.ToLower(strings.TrimSpace(existing))
+				if lower == "" {
+					continue
+				}
+				existingKeysByLower[lower] = append(existingKeysByLower[lower], existing)
+			}
+
+			// Additive merge of active models + recovery of re-activated cloud-deprecated models.
+			if !cp.ProviderDeprecated {
+				for _, m := range modelIDs {
+					lower := strings.ToLower(m)
+					if deprecatedSet[lower] {
+						continue
+					}
+					if _, exists := existingKeysByLower[lower]; !exists {
+						p.Models = append(p.Models, m)
+						existingKeysByLower[lower] = []string{m}
+						res.AddedModelsCount++
+					}
+					if p.ModelStatus != nil {
+						for k, st := range p.ModelStatus {
+							if strings.EqualFold(strings.TrimSpace(k), m) && !st.Available && strings.HasPrefix(st.Error, CloudDeprecatedErrorPrefix) {
+								delete(p.ModelStatus, k)
+							}
+						}
+					}
+				}
+			}
+
+			// Auto-disable explicitly deprecated models that are already present on this provider.
+			for _, dm := range deprecatedIDs {
+				lower := strings.ToLower(dm)
+				existingKeys := existingKeysByLower[lower]
+				if len(existingKeys) == 0 {
+					continue
+				}
+				if p.ModelStatus == nil {
+					p.ModelStatus = make(map[string]config.ModelHealth)
+				}
+				newlyDeprecated := false
+				for _, existingKey := range existingKeys {
+					prevSt, hadStatus := p.ModelStatus[existingKey]
+					if !(hadStatus && !prevSt.Available && strings.HasPrefix(prevSt.Error, CloudDeprecatedErrorPrefix)) {
+						newlyDeprecated = true
+					}
+					p.ModelStatus[existingKey] = config.ModelHealth{
+						Available: false,
+						Error:     CloudDeprecatedErrorMessage,
+						UpdatedAt: now,
+					}
+				}
+				if newlyDeprecated {
+					res.DeprecatedModelsCount++
+				}
+			}
+
+			// Auto-disable explicitly deprecated cloud provider non-destructively (keeps entry + key).
+			if cp.ProviderDeprecated {
+				if deactivateProvider(next, p.Name) {
+					res.DeprecatedProvidersCount++
+				}
+			}
+
+			if len(quotas) > 0 {
+				if p.ModelQuotas == nil {
+					p.ModelQuotas = make(map[string]config.QuotaSpec, len(quotas))
+				}
+				for k, v := range quotas {
+					p.ModelQuotas[k] = v
+				}
+			}
+			if cp.QuotaSpec != nil {
+				qCopy := *cp.QuotaSpec
+				p.QuotaSpec = &qCopy
+			}
+			if !cp.ProviderDeprecated || strings.TrimSpace(cp.DisplayName) != "" {
+				p.Label = cleanCloudLabel(p.Name, cp.DisplayName)
+			}
+			if source == config.SourceFreeLLMVault && !cp.ProviderDeprecated {
 				p.APIKey = cp.APIKey
 			}
 			res.UpdatedCount++
 			continue
 		}
+
 		name := strings.TrimSpace(cp.Name)
 		if name == "" {
-			name = cp.Slug
+			name = strings.TrimSpace(cp.Slug)
 		}
 		if name == "" {
 			name = "FreeLLM"
@@ -364,12 +532,37 @@ func UpsertImportedProviders(cur *config.Config, incoming []CloudProvider, uid s
 			}
 			name = fmt.Sprintf("%s (%d)", base, n)
 		}
-		// New cloud channels start with an empty model list so users fetch real models locally.
-		next.Providers = append(next.Providers, config.ProviderConfig{Name: name, Label: cleanCloudLabel(name, cp.DisplayName), Type: resolveGatewayType(cp), Source: source, CloudID: id, AuthType: "api_key", BaseURL: cp.BaseURL, APIKey: cp.APIKey, Models: []string{}, ModelQuotas: quotas})
+
+		activeModels := make([]string, 0, len(modelIDs))
+		for _, m := range modelIDs {
+			if !deprecatedSet[strings.ToLower(m)] {
+				activeModels = append(activeModels, m)
+			}
+		}
+		var qSpec *config.QuotaSpec
+		if cp.QuotaSpec != nil {
+			qCopy := *cp.QuotaSpec
+			qSpec = &qCopy
+		}
+
+		next.Providers = append(next.Providers, config.ProviderConfig{
+			Name:        name,
+			Label:       cleanCloudLabel(name, cp.DisplayName),
+			Type:        resolveGatewayType(cp),
+			Source:      source,
+			CloudID:     id,
+			AuthType:    "api_key",
+			BaseURL:     strings.TrimSpace(cp.BaseURL),
+			APIKey:      cp.APIKey,
+			Models:      activeModels,
+			QuotaSpec:   qSpec,
+			ModelQuotas: quotas,
+		})
 		if cp.Enabled != nil && *cp.Enabled {
 			next.ActiveProviders = append(next.ActiveProviders, name)
 		}
 		res.AddedCount++
+		res.AddedModelsCount += len(activeModels)
 	}
 	return next, res
 }

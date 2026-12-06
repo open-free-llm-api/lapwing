@@ -416,30 +416,59 @@ export interface CloudSession {
   last_sync_at?: number
 }
 
-export interface CloudAccountState {
+export interface CloudCatalogSyncMeta {
+  catalog_version?: string
+  last_catalog_sync_at?: string
+  can_free_sync?: boolean
+  has_catalog_changes?: boolean
+  added_providers_count?: number
+  added_models_count?: number
+  deprecated_models_count?: number
+  deprecated_providers_count?: number
+  free_catalog_slugs?: string[]
+  free_provider_count?: number
+  plus_provider_count?: number
+  total_provider_count?: number
+  total_model_count?: number
+  vault_free_limit?: number
+  vault_imported_ids?: string[]
+  vault_requires_plus?: boolean
+}
+
+export interface CloudAccountState extends CloudCatalogSyncMeta {
   catalog_claimed: boolean
   catalog_version: string
   claimed_at: string
-  vault_free_limit?: number
   vault_imported_count?: number
 }
-export interface CloudResourcePreview {
+
+export interface CloudResourcePreviewItem {
+  id: string
+  slug?: string
+  name: string
+  base_url?: string
+  model_count?: number
+  free_eligible?: boolean
+  models?: string[]
+  added_models?: string[]
+  deprecated_models?: string[]
+  provider_deprecated?: boolean
+  diff_status?: 'new' | 'existing' | 'custom'
+  local_name?: string
+  local_base_url?: string
+}
+
+export interface CloudResourcePreview extends CloudCatalogSyncMeta {
   kind: 'catalog' | 'vault'
-  catalog_version?: string
   local_catalog_version?: string
   catalog_claimed?: boolean
   local_only_count?: number
-  vault_free_limit?: number
-  vault_imported_ids?: string[]
-  providers: Array<{
-    id: string
-    name: string
-    base_url: string
-    model_count?: number
-    diff_status?: 'new' | 'existing' | 'custom'
-    local_name?: string
-    local_base_url?: string
-  }>
+  providers: CloudResourcePreviewItem[]
+}
+
+export interface CloudImportError extends Error, CloudCatalogSyncMeta {
+  code?: string
+  reason?: string
 }
 
 export interface CloudSyncResult {
@@ -449,6 +478,9 @@ export interface CloudSyncResult {
   updated_count: number
   curated_count: number
   vault_count: number
+  added_models_count?: number
+  deprecated_models_count?: number
+  deprecated_providers_count?: number
   synced_at: number
   message?: string
 }
@@ -513,9 +545,13 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     if (!res.ok) {
       let errMsg = rawText.trim()
       let errCode: string | undefined
+      let parsedObj: Record<string, unknown> | null = null
       if (errMsg.startsWith('{')) {
         try {
           const parsed = JSON.parse(errMsg)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedObj = parsed as Record<string, unknown>
+          }
           if (typeof parsed?.code === 'string' && parsed.code) {
             errCode = parsed.code
           }
@@ -530,11 +566,60 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
           // keep original rawText
         }
       }
-      const error = new Error(errMsg || i18n.t('common.err_request_failed', { status: res.status })) as Error & {
-        code?: string
-      }
+      const error = new Error(errMsg || i18n.t('common.err_request_failed', { status: res.status })) as CloudImportError
       if (errCode) {
         error.code = errCode
+      }
+      if (parsedObj) {
+        if (typeof parsedObj.catalog_version === 'string') error.catalog_version = parsedObj.catalog_version
+        if (typeof parsedObj.last_catalog_sync_at === 'string') error.last_catalog_sync_at = parsedObj.last_catalog_sync_at
+        if (typeof parsedObj.can_free_sync === 'boolean') error.can_free_sync = parsedObj.can_free_sync
+        if (typeof parsedObj.has_catalog_changes === 'boolean') {
+          error.has_catalog_changes = parsedObj.has_catalog_changes
+        }
+        if (typeof parsedObj.added_providers_count === 'number') {
+          error.added_providers_count = parsedObj.added_providers_count
+        }
+        if (typeof parsedObj.added_models_count === 'number') {
+          error.added_models_count = parsedObj.added_models_count
+        }
+        if (typeof parsedObj.deprecated_models_count === 'number') {
+          error.deprecated_models_count = parsedObj.deprecated_models_count
+        }
+        if (typeof parsedObj.deprecated_providers_count === 'number') {
+          error.deprecated_providers_count = parsedObj.deprecated_providers_count
+        }
+        if (Array.isArray(parsedObj.free_catalog_slugs)) {
+          error.free_catalog_slugs = parsedObj.free_catalog_slugs.filter(
+            (s): s is string => typeof s === 'string'
+          )
+        }
+        if (typeof parsedObj.free_provider_count === 'number') {
+          error.free_provider_count = parsedObj.free_provider_count
+        }
+        if (typeof parsedObj.plus_provider_count === 'number') {
+          error.plus_provider_count = parsedObj.plus_provider_count
+        }
+        if (typeof parsedObj.total_provider_count === 'number') {
+          error.total_provider_count = parsedObj.total_provider_count
+        }
+        if (typeof parsedObj.total_model_count === 'number') {
+          error.total_model_count = parsedObj.total_model_count
+        }
+        if (typeof parsedObj.vault_free_limit === 'number') {
+          error.vault_free_limit = parsedObj.vault_free_limit
+        }
+        if (Array.isArray(parsedObj.vault_imported_ids)) {
+          error.vault_imported_ids = parsedObj.vault_imported_ids.filter(
+            (s): s is string => typeof s === 'string'
+          )
+        }
+        if (typeof parsedObj.vault_requires_plus === 'boolean') {
+          error.vault_requires_plus = parsedObj.vault_requires_plus
+        }
+        if (typeof parsedObj.reason === 'string') {
+          error.reason = parsedObj.reason
+        }
       }
       throw error
     }
@@ -778,8 +863,24 @@ export const api = {
   cloudSync: () => request<CloudSyncResult>('/api/cloud/sync', { method: 'POST' }),
   cloudLogout: () => request<{ success: boolean; message?: string }>('/api/cloud/logout', { method: 'POST' }),
   cloudAccount: () => request<{ session: CloudSession; account_state: CloudAccountState }>('/api/cloud/account'),
-  cloudPreview: (kind: 'catalog' | 'vault') => request<CloudResourcePreview>(`/api/cloud/resources?kind=${kind}`),
-  cloudImport: (kind: 'catalog' | 'vault', mode: string, ids: string[]) => request<CloudSyncResult>('/api/cloud/resources', { method: 'POST', body: JSON.stringify({kind, mode, ids}) }),
+  cloudPreview: (kind: 'catalog' | 'vault', options?: { restore?: boolean }) =>
+    request<CloudResourcePreview>(
+      `/api/cloud/resources?kind=${encodeURIComponent(kind)}${options?.restore ? '&restore=1' : ''}`
+    ),
+  cloudPreviewResources: (kind: 'catalog' | 'vault', options?: { restore?: boolean }) =>
+    request<CloudResourcePreview>(
+      `/api/cloud/resources?kind=${encodeURIComponent(kind)}${options?.restore ? '&restore=1' : ''}`
+    ),
+  cloudImport: (kind: 'catalog' | 'vault', mode: 'claim' | 'update' | 'restore' | '', ids: string[]) =>
+    request<CloudSyncResult>('/api/cloud/resources', {
+      method: 'POST',
+      body: JSON.stringify({ kind, mode, ids }),
+    }),
+  cloudImportResources: (kind: 'catalog' | 'vault', mode: 'claim' | 'update' | 'restore' | '', ids: string[]) =>
+    request<CloudSyncResult>('/api/cloud/resources', {
+      method: 'POST',
+      body: JSON.stringify({ kind, mode, ids }),
+    }),
   cloudPreferences: (auto_sync: boolean) => request<CloudSession>('/api/cloud/preferences', { method: 'POST', body: JSON.stringify({auto_sync}) }),
   getPendingDeepLink: () => request<{ pending: DeepLinkPending | null }>('/api/cloud/deeplink/pending'),
   confirmDeepLink: (id: string, apiKey?: string) =>

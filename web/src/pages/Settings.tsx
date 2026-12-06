@@ -846,7 +846,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             const loggedIn = !!cloudLiveSession?.logged_in
             const isPro = !!cloudLiveSession?.is_pro
             const claimed = !!cloudAccount?.catalog_claimed || !!cloudLiveSession?.catalog_claimed
-            const catalogDate = (cloudLiveSession?.catalog_version || cloudAccount?.catalog_version || '').replace(/^(\d{4}-\d{2}-\d{2}).*$/, '$1')
+            const catalogDate = (cloudAccount?.catalog_version || cloudLiveSession?.catalog_version || '').replace(/^(\d{4}-\d{2}-\d{2}).*$/, '$1')
+            const hasCatalogChanges = cloudAccount?.has_catalog_changes
+            const freeProviderCount =
+              cloudAccount?.free_provider_count ??
+              (cloudAccount?.free_catalog_slugs?.length ? cloudAccount.free_catalog_slugs.length : 2)
 
             return (
               <div className="space-y-5 max-w-2xl text-xs">
@@ -1005,15 +1009,64 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-label-slate-800 group-hover:text-label-violet-700 transition-colors">
-                              {isPro ? t('cloud.panel_update') : claimed ? t('cloud.panel_update_plus') : t('cloud.panel_claim')}
-                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-semibold text-label-slate-800 group-hover:text-label-violet-700 transition-colors truncate">
+                                {isPro || claimed ? t('cloud.panel_update') : t('cloud.panel_claim')}
+                              </span>
+                              {!isPro && !claimed && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-label-emerald-700 border border-emerald-200/70 shrink-0">
+                                  {t('cloud.settings_badge_free_count', { count: freeProviderCount })}
+                                </span>
+                              )}
+                              {claimed && hasCatalogChanges === false && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-label-emerald-700 border border-emerald-200/70 shrink-0">
+                                  {t('cloud.settings_badge_up_to_date')}
+                                </span>
+                              )}
+                              {!isPro && claimed && hasCatalogChanges === true && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-violet-50 text-label-violet-600 shrink-0">
+                                  Plus
+                                </span>
+                              )}
+                              {isPro && hasCatalogChanges === true && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-label-sky-700 border border-sky-200/70 shrink-0">
+                                  {t('cloud.settings_badge_updates')}
+                                </span>
+                              )}
+                            </div>
                             <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-label-violet-500 transition-colors shrink-0" />
                           </div>
                           <p className="text-[11px] text-label-slate-400 mt-1 leading-relaxed">
-                            {catalogDate
-                              ? `${t('cloud.panel_directory_updated')} ${catalogDate}`
-                              : t('cloud.panel_claim_hint')}
+                            {!isPro && !claimed ? (
+                              t('cloud.settings_catalog_free_initial', { count: freeProviderCount })
+                            ) : claimed && hasCatalogChanges === false ? (
+                              <span>
+                                <span className="text-label-emerald-700 font-medium">
+                                  {t('cloud.settings_catalog_up_to_date')}
+                                </span>
+                                {catalogDate ? ` · ${catalogDate}` : ''}
+                              </span>
+                            ) : !isPro && claimed && hasCatalogChanges === true ? (
+                              <span className="text-label-slate-500">
+                                {t('cloud.settings_catalog_updates_plus')}
+                              </span>
+                            ) : isPro && hasCatalogChanges === true ? (
+                              <span>
+                                <span className="text-label-sky-700 font-medium">
+                                  {t('cloud.settings_catalog_pro_update')}
+                                </span>
+                                {catalogDate ? ` · ${catalogDate}` : ''}
+                              </span>
+                            ) : isPro ? (
+                              <span>
+                                {t('cloud.settings_catalog_pro_full')}
+                                {catalogDate ? ` · ${catalogDate}` : ''}
+                              </span>
+                            ) : catalogDate ? (
+                              `${t('cloud.panel_directory_updated')} ${catalogDate}`
+                            ) : (
+                              t('cloud.panel_claim_hint')
+                            )}
                           </p>
                         </div>
                       </button>
@@ -1079,9 +1132,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             onClick={async () => {
                               setCloudBusy(true)
                               try {
-                                await api.cloudSync()
+                                const syncRes = await api.cloudSync()
                                 await refreshCloudAccount()
-                                onNotify?.(t('cloud.panel_synced'), 'success')
+                                const parts: string[] = []
+                                if ((syncRes.added_count ?? 0) > 0) {
+                                  parts.push(t('cloud.toast_part_added_providers', { count: syncRes.added_count }))
+                                }
+                                if ((syncRes.added_models_count ?? 0) > 0) {
+                                  parts.push(t('cloud.toast_part_added_models', { count: syncRes.added_models_count }))
+                                }
+                                if ((syncRes.deprecated_models_count ?? 0) > 0) {
+                                  parts.push(t('cloud.toast_part_deprecated_models', { count: syncRes.deprecated_models_count }))
+                                }
+                                if ((syncRes.deprecated_providers_count ?? 0) > 0) {
+                                  parts.push(t('cloud.toast_part_deprecated_providers', { count: syncRes.deprecated_providers_count }))
+                                }
+                                onNotify?.(
+                                  parts.length > 0
+                                    ? t('cloud.toast_catalog_synced_summary', { summary: parts.join(t('cloud.toast_part_sep')) })
+                                    : t('cloud.panel_synced'),
+                                  'success'
+                                )
                               } catch (e: any) {
                                 onNotify?.(e?.message || t('cloud.panel_failed'), 'error')
                               } finally {

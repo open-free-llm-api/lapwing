@@ -309,6 +309,7 @@ func (m *Manager) FetchSync(ctx context.Context) (*SyncResponse, bool, error) {
 		return nil, false, err
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+sess.Token)
+	httpReq.Header.Set(catalogAPIVersionHeader, catalogAPIVersion)
 	if sess.ETag != "" {
 		httpReq.Header.Set("If-None-Match", sess.ETag)
 	}
@@ -338,6 +339,7 @@ func (m *Manager) FetchSync(ctx context.Context) (*SyncResponse, bool, error) {
 		return nil, false, ErrSessionRevoked
 	}
 	if resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden {
+		proErr := parseProRequiredError(resp.Body)
 		m.mu.Lock()
 		if !m.session.LoggedIn || m.session.Token != sess.Token || m.authEpoch != reqEpoch {
 			m.mu.Unlock()
@@ -349,7 +351,7 @@ func (m *Manager) FetchSync(ctx context.Context) (*SyncResponse, bool, error) {
 			_ = saveSessionToDB(m.db, m.session)
 		}
 		m.mu.Unlock()
-		return nil, false, ErrProRequired
+		return nil, false, proErr
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
