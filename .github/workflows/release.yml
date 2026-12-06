@@ -57,6 +57,7 @@ jobs:
           VERSION: ${{ steps.get_version.outputs.version }}
           BUILD_TIME: ${{ steps.get_version.outputs.build_time }}
           RELEASE_REPO: ${{ github.repository }}
+          LAPWING_TELEMETRY_ENDPOINT: ${{ vars.LAPWING_TELEMETRY_ENDPOINT || secrets.LAPWING_TELEMETRY_ENDPOINT || 'https://telemetry.freellm.net' }}
         run: |
           ./scripts/build_all.sh
 
@@ -65,6 +66,7 @@ jobs:
           VERSION: ${{ steps.get_version.outputs.version }}
           BUILD_TIME: ${{ steps.get_version.outputs.build_time }}
           RELEASE_REPO: ${{ github.repository }}
+          LAPWING_TELEMETRY_ENDPOINT: ${{ vars.LAPWING_TELEMETRY_ENDPOINT || secrets.LAPWING_TELEMETRY_ENDPOINT || 'https://telemetry.freellm.net' }}
         run: |
           source ./scripts/version.sh
           LDFLAGS="${LAPWING_LDFLAGS}"

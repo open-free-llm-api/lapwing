@@ -58,25 +58,35 @@ BUNDLE_BUILD="${BUNDLE_BUILD:-$(git -C "${_LAPWING_ROOT}" rev-list --count HEAD 
 COMMIT="${COMMIT:-$(git -C "${_LAPWING_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "none")}"
 BUILD_TIME="${BUILD_TIME:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
 RELEASE_REPO="$(_resolve_release_repo)"
+if [ "${TELEMETRY_ENDPOINT+set}" = "set" ]; then
+  TELEMETRY_ENDPOINT="${TELEMETRY_ENDPOINT}"
+else
+  TELEMETRY_ENDPOINT="${LAPWING_TELEMETRY_ENDPOINT-https://telemetry.freellm.net}"
+fi
 
 _PKG="github.com/open-free-llm-api/lapwing/internal/server"
+_TELEMETRY_PKG="github.com/open-free-llm-api/lapwing/internal/telemetry"
 LAPWING_LDFLAGS="-s -w -X ${_PKG}.Version=${VERSION} -X ${_PKG}.Commit=${COMMIT} -X ${_PKG}.BuildTime=${BUILD_TIME} -X ${_PKG}.ReleaseRepo=${RELEASE_REPO}"
 if [ -n "${UPDATE_FEED_URL:-}" ]; then
   LAPWING_LDFLAGS="${LAPWING_LDFLAGS} -X ${_PKG}.UpdateFeedURL=${UPDATE_FEED_URL}"
+fi
+if [ -n "${TELEMETRY_ENDPOINT:-}" ]; then
+  LAPWING_LDFLAGS="${LAPWING_LDFLAGS} -X ${_TELEMETRY_PKG}.DefaultEndpoint=${TELEMETRY_ENDPOINT}"
 fi
 
 # When executed directly (e.g., from Makefile), print requested field or summary.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-version}" in
-    version)       echo "${VERSION}" ;;
-    short-version) echo "${SHORT_VERSION}" ;;
-    bundle-build)  echo "${BUNDLE_BUILD}" ;;
-    commit)        echo "${COMMIT}" ;;
-    build-time)    echo "${BUILD_TIME}" ;;
-    release-repo)  echo "${RELEASE_REPO}" ;;
-    ldflags)       echo "${LAPWING_LDFLAGS}" ;;
+    version)            echo "${VERSION}" ;;
+    short-version)      echo "${SHORT_VERSION}" ;;
+    bundle-build)       echo "${BUNDLE_BUILD}" ;;
+    commit)             echo "${COMMIT}" ;;
+    build-time)         echo "${BUILD_TIME}" ;;
+    release-repo)       echo "${RELEASE_REPO}" ;;
+    telemetry-endpoint) echo "${TELEMETRY_ENDPOINT}" ;;
+    ldflags)            echo "${LAPWING_LDFLAGS}" ;;
     *)
-      echo "Usage: $0 {version|short-version|bundle-build|commit|build-time|release-repo|ldflags}" >&2
+      echo "Usage: $0 {version|short-version|bundle-build|commit|build-time|release-repo|telemetry-endpoint|ldflags}" >&2
       exit 1
       ;;
   esac

@@ -243,6 +243,8 @@ type ModelResult struct {
 	CacheHit        bool
 	FinishReason    string
 	ProviderUsed    string
+	ExecutedModel   string
+	FailoverUsed    bool
 }
 
 type StreamChunk struct {

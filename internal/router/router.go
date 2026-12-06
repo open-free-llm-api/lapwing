@@ -912,6 +912,8 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 			}
 			attempts = appendAttempt(attempts, cand.Name, actualModel, "ok", http.StatusOK, dur, nil)
 			res.ProviderUsed = cand.Name
+			res.ExecutedModel = actualModel
+			res.FailoverUsed = len(attempts) > 1
 			r.recordAffinity(affinityKey, cand.Name, actualModel)
 			if r.metrics != nil {
 				r.metrics.RecordWithOptions(metrics.RecordOptions{
@@ -963,6 +965,8 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 					applyToolCallRescue(res2, req.Tools)
 					attempts = appendAttempt(attempts, cand.Name, altModel, "ok", http.StatusOK, dur2, nil)
 					res2.ProviderUsed = cand.Name
+					res2.ExecutedModel = altModel
+					res2.FailoverUsed = len(attempts) > 1
 					r.recordAffinity(affinityKey, cand.Name, altModel)
 					if r.metrics != nil {
 						r.metrics.RecordWithOptions(metrics.RecordOptions{
@@ -1025,6 +1029,8 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 				applyToolCallRescue(res, req.Tools)
 				attempts = appendAttempt(attempts, cand.Name, fallbackModel, "ok", http.StatusOK, dur, nil)
 				res.ProviderUsed = cand.Name
+				res.ExecutedModel = fallbackModel
+				res.FailoverUsed = len(attempts) > 1
 				r.recordAffinity(affinityKey, cand.Name, fallbackModel)
 				if r.metrics != nil {
 					r.metrics.RecordWithOptions(metrics.RecordOptions{
@@ -1208,6 +1214,8 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 			}
 			attempts = appendAttempt(attempts, cand.Name, actualModel, "ok", http.StatusOK, dur, nil)
 			res.ProviderUsed = cand.Name
+			res.ExecutedModel = actualModel
+			res.FailoverUsed = len(attempts) > 1
 			r.recordAffinity(affinityKey, cand.Name, actualModel)
 			if r.metrics != nil {
 				r.metrics.RecordWithOptions(metrics.RecordOptions{
@@ -1281,6 +1289,8 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 				if execErr2 == nil {
 					attempts = appendAttempt(attempts, cand.Name, altModel, "ok", http.StatusOK, dur2, nil)
 					res2.ProviderUsed = cand.Name
+					res2.ExecutedModel = altModel
+					res2.FailoverUsed = len(attempts) > 1
 					r.recordAffinity(affinityKey, cand.Name, altModel)
 					if r.metrics != nil {
 						r.metrics.RecordWithOptions(metrics.RecordOptions{
@@ -1363,6 +1373,8 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 			if execErr == nil {
 				attempts = appendAttempt(attempts, cand.Name, fallbackModel, "ok", http.StatusOK, dur, nil)
 				res.ProviderUsed = cand.Name
+				res.ExecutedModel = fallbackModel
+				res.FailoverUsed = len(attempts) > 1
 				r.recordAffinity(affinityKey, cand.Name, fallbackModel)
 				if r.metrics != nil {
 					r.metrics.RecordWithOptions(metrics.RecordOptions{

@@ -20,14 +20,18 @@ import {
 import { useTranslation } from 'react-i18next'
 import { api, CloudAccountState, CloudResourcePreview, CloudSession } from '../api'
 import { Checkbox } from './Checkbox'
+import { CloudLoginFallback } from './CloudLoginFallback'
 
 export interface CloudImportModalProps {
   open: boolean
   mode: 'vault' | 'catalog'
+  initialUpgrade?: boolean
   session?: CloudSession | null
   onClose: () => void
   onImported: (message: string) => Promise<void> | void
   onSessionChanged: () => Promise<void> | void
+  onLoginStarted?: (mode: 'vault' | 'catalog') => void
+  onNotify?: (text: string, type?: 'success' | 'info' | 'error') => void
 }
 
 function formatCatalogDate(version?: string): string {
@@ -39,10 +43,13 @@ function formatCatalogDate(version?: string): string {
 export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   open,
   mode,
+  initialUpgrade = false,
   session,
   onClose,
   onImported,
   onSessionChanged,
+  onLoginStarted,
+  onNotify,
 }) => {
   const { t } = useTranslation()
   const msg = (key: string) => t(`cloud.panel_${key}`)
@@ -51,6 +58,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
+  const [pendingAuthUrl, setPendingAuthUrl] = useState('')
   const [account, setAccount] = useState<CloudAccountState | null>(null)
   const [liveSession, setLiveSession] = useState<CloudSession | null>(session || null)
   const [preview, setPreview] = useState<CloudResourcePreview | null>(null)
@@ -95,6 +103,12 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
       setAccount(acc.account_state)
 
       if (!acc.session?.logged_in) {
+        return
+      }
+
+      setPendingAuthUrl('')
+      if (initialUpgrade && !acc.session.is_pro && !forceRestore) {
+        setShowUpgrade(true)
         return
       }
 
@@ -145,6 +159,7 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   useEffect(() => {
     if (!open) {
       openedDashboardRef.current = false
+      setPendingAuthUrl('')
       return
     }
     if (!session?.logged_in) {
@@ -159,8 +174,9 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
       setLoading(false)
       return
     }
+    setPendingAuthUrl('')
     void loadPreview(false)
-  }, [open, mode, session?.logged_in, session?.user_id])
+  }, [open, mode, initialUpgrade, session?.logged_in, session?.user_id])
 
   // Auto-refresh Vault preview once when returning from the browser after opening FreeLLM Dashboard.
   useEffect(() => {
@@ -246,7 +262,11 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
     setError('')
     setInfo('')
     try {
-      await api.cloudLogin(true)
+      const res = await api.cloudLogin(true)
+      if (res?.auth_url) {
+        setPendingAuthUrl(res.auth_url)
+      }
+      onLoginStarted?.(mode)
       setInfo(msg('login_opened'))
     } catch (e: any) {
       setError(e?.message || msg('failed'))
@@ -292,10 +312,11 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
   const vaultHasLockedKeys = vaultLockedCount > 0
   const showFooterUnlockCTA =
     isFreeVaultQuotaActive && vaultRemainingNewSlots === 0 && vaultLockedCount > 0 && selected.length === 0
-  const pricingUrl =
-    mode === 'vault'
-      ? 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=vault_limit'
-      : 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=catalog_update'
+  const pricingUrl = initialUpgrade
+    ? 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=auto_sync'
+    : mode === 'vault'
+    ? 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=vault_limit'
+    : 'https://freellm.net/pricing?utm_source=lapwing&utm_campaign=catalog_update'
   const isEmptyVault = mode === 'vault' && preview !== null && preview.providers.length === 0
 
   const handleOpenDashboard = (campaign: 'empty_vault' | 'manage_vault' = 'empty_vault') => {
@@ -376,6 +397,10 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
               <div className="space-y-1.5 max-w-sm mx-auto">
                 <p className="text-sm font-semibold text-label-slate-800">{msg('title')}</p>
                 <p className="text-xs leading-relaxed text-label-slate-500">{msg('intro')}</p>
+                <p className="inline-flex items-center justify-center gap-1 pt-0.5 text-[11px] text-label-slate-500">
+                  <Lock className="w-3 h-3 text-label-emerald-600 shrink-0" />
+                  <span>{t('cloud.local_only_privacy_note')}</span>
+                </p>
               </div>
               <div className="pt-1 flex flex-col items-center gap-2.5">
                 <button
@@ -387,6 +412,11 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                   {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
                   <span>{msg('login')}</span>
                 </button>
+                {pendingAuthUrl && (
+                  <div className="w-full max-w-sm">
+                    <CloudLoginFallback authUrl={pendingAuthUrl} onNotify={onNotify} />
+                  </div>
+                )}
                 <p className="text-[11px] text-label-slate-400 flex items-center justify-center gap-1.5 flex-wrap">
                   <span>{msg('local_free')}</span>
                   <span aria-hidden="true">·</span>
@@ -436,7 +466,13 @@ export const CloudImportModal: React.FC<CloudImportModalProps> = ({
                     {msg('back')}
                   </button>
                 ) : (
-                  <span />
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="text-xs font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors cursor-pointer"
+                  >
+                    {msg('later')}
+                  </button>
                 )}
                 <button
                   type="button"

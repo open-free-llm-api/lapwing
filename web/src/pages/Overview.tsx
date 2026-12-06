@@ -39,6 +39,8 @@ import { formatProviderLabel } from '../utils/providerDisplay'
 
 interface OverviewPageProps {
   onNavigateTab?: (tab: string, extra?: any) => void
+  onOpenCloudImport?: (mode: 'vault' | 'catalog') => void
+  cloudRefreshNonce?: number
   onStatusChange?: (paused: boolean) => void
 }
 
@@ -59,7 +61,12 @@ const formatTimeOnly = (raw?: string) => {
   }
 }
 
-export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigateTab, onStatusChange }) => {
+export const OverviewPage: React.FC<OverviewPageProps> = ({
+  onNavigateTab,
+  onOpenCloudImport,
+  cloudRefreshNonce,
+  onStatusChange,
+}) => {
   const { t, i18n } = useTranslation()
   const [stats, setStats] = useState<StatsData | null>(null)
   const [config, setConfig] = useState<GatewayConfig | null>(null)
@@ -413,6 +420,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigateTab, onSta
     return () => { clearInterval(timer); latestLoad.current++ }
   }, [chartRange])
 
+  useEffect(() => {
+    if (!cloudRefreshNonce) return
+    void loadData()
+  }, [cloudRefreshNonce])
+
   const chartSummary = useMemo(() => {
     let totalCalls = 0
     let peakCalls = 0
@@ -594,8 +606,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigateTab, onSta
 
       {showSetup ? (
         <OverviewSetup config={config} activity={stats.setup_activity} agents={agentList} paused={isPaused}
-          onNavigate={(tab, extra) => onNavigateTab?.(tab, extra)} onResume={handleTogglePause}
-          onSkip={() => chooseDashboard('skipped')} />
+          onNavigate={(tab, extra) => onNavigateTab?.(tab, extra)} onOpenCloudImport={onOpenCloudImport}
+          onResume={handleTogglePause} onSkip={() => chooseDashboard('skipped')} />
       ) : <>
       {setupPreference === 'skipped' && <button type="button" onClick={() => chooseDashboard('')} className="cursor-pointer text-xs font-medium text-label-violet-700 hover:underline">{t('setup.reopen')}</button>}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">

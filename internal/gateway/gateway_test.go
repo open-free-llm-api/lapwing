@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -207,6 +208,75 @@ db_path = %q
 	}
 	if gw1.logFile != nil {
 		t.Fatal("expected gw1.logFile to be closed and cleared in Shutdown")
+	}
+	<-serveErr
+}
+
+func TestGatewaySetupWithOptionsWiresAppModeAndTelemetryLifecycle(t *testing.T) {
+	tmpHome := t.TempDir()
+	tmpData := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("GATEWAY_HOME", tmpData)
+	t.Setenv("GATEWAY_DATA_DIR", tmpData)
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("LAPWING_TELEMETRY", "")
+	t.Setenv("LAPWING_TELEMETRY_ENDPOINT", "")
+
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freePort := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	cfgPath := filepath.Join(tmpData, "config.toml")
+	cfgTOML := fmt.Sprintf("host = \"127.0.0.1\"\nport = \"%d\"\ndefault_model = \"auto\"\ndb_path = %q\n",
+		freePort, filepath.Join(tmpData, "gateway.db"))
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	gw, err := SetupWithOptions(cfgPath, Options{AppMode: "desktop"})
+	if err != nil {
+		t.Fatalf("SetupWithOptions failed: %v", err)
+	}
+	ln, err := gw.Listen()
+	if err != nil {
+		t.Fatalf("Listen failed: %v", err)
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- gw.Serve(ln) }()
+
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/telemetry/preview", freePort))
+	if err != nil {
+		t.Fatalf("GET /api/telemetry/preview failed: %v", err)
+	}
+	var preview struct {
+		InstallID     string `json:"install_id"`
+		SamplePayload struct {
+			Properties map[string]interface{} `json:"properties"`
+		} `json:"sample_payload"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&preview); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode preview: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if preview.InstallID == "" {
+		t.Fatal("expected non-empty install_id")
+	}
+	if preview.SamplePayload.Properties["app_mode"] != "desktop" {
+		t.Fatalf("expected app_mode=desktop, got %v", preview.SamplePayload.Properties["app_mode"])
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := gw.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
 	}
 	<-serveErr
 }

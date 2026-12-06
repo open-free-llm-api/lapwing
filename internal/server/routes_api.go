@@ -363,6 +363,7 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.trackRouteSaved(incoming.EffectiveStrategy(), len(incoming.Targets))
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": "ok",
@@ -430,6 +431,7 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.trackRouteSaved(incoming.EffectiveStrategy(), len(incoming.Targets))
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": "ok",
 			"routes": s.currentRoutesStatus(updated),

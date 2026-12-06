@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-free-llm-api/lapwing/internal/adapter"
 	"github.com/open-free-llm-api/lapwing/internal/model"
+	"github.com/open-free-llm-api/lapwing/internal/telemetry"
 )
 
 type geminiInboundRequest struct {
@@ -923,7 +924,7 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.router.ExecuteWithRouting(r.Context(), codexReq.Model, codexReq)
+	res, err := s.executeLLMWithTelemetry(r.Context(), telemetry.ProtocolGeminiNative, codexReq)
 	if err != nil {
 		statusCode, _, _ := classifyUpstreamError(err)
 		writeGeminiError(w, statusCode, grpcStatusForHTTP(statusCode), err.Error())
@@ -1058,7 +1059,7 @@ func (s *Server) handleGeminiStream(w http.ResponseWriter, r *http.Request, code
 		flusher.Flush()
 	}
 
-	res, err := s.router.ExecuteStreamWithRouting(r.Context(), codexReq.Model, codexReq, func(chunk model.StreamChunk) error {
+	res, err := s.executeLLMStreamWithTelemetry(r.Context(), telemetry.ProtocolGeminiNative, codexReq, func(chunk model.StreamChunk) error {
 		streamMu.Lock()
 		defer streamMu.Unlock()
 

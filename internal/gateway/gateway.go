@@ -32,13 +32,23 @@ type Gateway struct {
 	shuttingDown atomic.Bool
 	rewireMu     sync.Mutex
 	rewireDone   chan struct{}
-	cloudCancel  context.CancelFunc
-	cloudDone    chan struct{}
-	shutdownOnce sync.Once
-	shutdownErr  error
+	cloudCancel     context.CancelFunc
+	cloudDone       chan struct{}
+	telemetryCancel context.CancelFunc
+	shutdownOnce    sync.Once
+	shutdownErr     error
+}
+
+// Options configures optional gateway runtime metadata.
+type Options struct {
+	AppMode string // "desktop" or "cli" (defaults to "cli")
 }
 
 func Setup(configPath string) (*Gateway, error) {
+	return SetupWithOptions(configPath, Options{})
+}
+
+func SetupWithOptions(configPath string, opts Options) (*Gateway, error) {
 	logPath := config.GetDefaultLogPath()
 	_ = os.MkdirAll(filepath.Dir(logPath), 0700)
 	var logFile *os.File
@@ -84,6 +94,7 @@ func Setup(configPath string) (*Gateway, error) {
 	smartRouter := router.NewRouter(cfg, httpClient, metricsMgr, adapters)
 	srv := server.NewServer(cfg, smartRouter, nil, httpClient, adapters, resolvedConfigPath)
 	srv.AttachMetrics(metricsMgr)
+	srv.SetAppMode(opts.AppMode)
 
 	addr := cfg.GetListenAddr()
 	port := cfg.Port
@@ -153,6 +164,11 @@ func (g *Gateway) Serve(ln net.Listener) error {
 		g.cloudDone = make(chan struct{})
 		go func() { defer close(g.cloudDone); g.Server.RunCloudAutoSync(ctx) }()
 	}
+	if !g.shuttingDown.Load() && g.telemetryCancel == nil && g.Server != nil {
+		tCtx, tCancel := context.WithCancel(context.Background())
+		g.telemetryCancel = tCancel
+		g.Server.StartTelemetry(tCtx)
+	}
 	g.rewireMu.Unlock()
 	return g.HttpServer.Serve(ln)
 }
@@ -175,7 +191,11 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 		g.rewireMu.Lock()
 		done := g.rewireDone
 		cloudCancel, cloudDone := g.cloudCancel, g.cloudDone
+		telemetryCancel := g.telemetryCancel
 		g.rewireMu.Unlock()
+		if telemetryCancel != nil {
+			telemetryCancel()
+		}
 		if cloudCancel != nil {
 			cloudCancel()
 			select {
@@ -194,6 +214,9 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 		}
 		if g.HttpServer != nil {
 			g.shutdownErr = g.HttpServer.Shutdown(ctx)
+		}
+		if g.Server != nil {
+			g.Server.CloseTelemetry()
 		}
 		if g.MetricsMgr != nil {
 			g.MetricsMgr.Close()

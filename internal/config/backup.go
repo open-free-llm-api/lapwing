@@ -63,6 +63,7 @@ type BackupPayload struct {
 	LogRetentionDays *int             `json:"log_retention_days,omitempty"`
 	VerboseLogging   bool             `json:"verbose_logging"`
 	MinimizeToTray   *bool            `json:"minimize_to_tray,omitempty"`
+	TelemetryEnabled *bool            `json:"telemetry_enabled,omitempty"`
 	Providers        []ProviderConfig `json:"providers"`
 	Routes           []RouteConfig    `json:"routes,omitempty"`
 }
@@ -142,6 +143,7 @@ func ExportEncryptedBackup(cfg *Config, passphrase string, includeSecrets bool) 
 		LogRetentionDays: cloned.LogRetentionDays,
 		VerboseLogging:   cloned.VerboseLogging,
 		MinimizeToTray:   cloned.MinimizeToTray,
+		TelemetryEnabled: cloned.TelemetryEnabled,
 		Providers:        cloneProviders(exportedProviders),
 		Routes:           NormalizeRoutes(cloned.Routes),
 	}
@@ -313,8 +315,9 @@ func MergeImportedConfig(current *Config, imported *BackupPayload, mode string, 
 		base = &Config{
 			Host:           "127.0.0.1",
 			Port:           DefaultPort,
-			AutoFallback:   BoolPtr(true),
-			MinimizeToTray: BoolPtr(true),
+			AutoFallback:     BoolPtr(true),
+			MinimizeToTray:   BoolPtr(true),
+			TelemetryEnabled: BoolPtr(true),
 		}
 	}
 
@@ -419,6 +422,9 @@ func MergeImportedConfig(current *Config, imported *BackupPayload, mode string, 
 		base.VerboseLogging = imported.VerboseLogging
 		if imported.MinimizeToTray != nil {
 			base.MinimizeToTray = BoolPtr(*imported.MinimizeToTray)
+		}
+		if imported.TelemetryEnabled != nil {
+			base.TelemetryEnabled = BoolPtr(*imported.TelemetryEnabled)
 		}
 		if strings.TrimSpace(imported.APIKey) != "" {
 			base.APIKey = imported.APIKey

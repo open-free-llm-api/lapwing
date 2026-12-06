@@ -161,3 +161,85 @@ func TestUpsertPreservesLocalModelsAndPreviewDiffAndShrinkageGuard(t *testing.T)
 		t.Fatalf("expected normal catalog update (4 -> 3) to pass, got %v", err)
 	}
 }
+
+type stubRoundTripper struct {
+	fn func(*http.Request) (*http.Response, error)
+}
+
+func (s stubRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return s.fn(r)
+}
+
+func TestRefreshAccountIsProPlanParityAndActionableErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		isPro   bool
+		plan    string
+		wantPro bool
+	}{
+		{"pro flag true", true, "free", true},
+		{"plan pro with flag false", false, "pro", true},
+		{"plan Plus mixed case with flag false", false, "Plus", true},
+		{"plan lifetime with flag false", false, "lifetime", true},
+		{"plan free with flag false", false, "free", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(AccountState{
+					Account:        &CloudAccount{ID: "u1", IsPro: tc.isPro, Plan: tc.plan},
+					CatalogClaimed: true,
+				})
+			}))
+			defer srv.Close()
+
+			m := NewManager(openTestDB(t), srv.Client())
+			m.SetBaseURL(srv.URL)
+			m.session = Session{LoggedIn: true, Token: "secret-tok-123", UserID: "u1", AutoSync: true}
+
+			state, err := m.RefreshAccount(context.Background())
+			if err != nil {
+				t.Fatalf("RefreshAccount failed: %v", err)
+			}
+			if state.Account.IsPro != tc.wantPro || m.Status().IsPro != tc.wantPro {
+				t.Fatalf("IsPro mismatch for (%v, %q): account=%v session=%v want=%v", tc.isPro, tc.plan, state.Account.IsPro, m.Status().IsPro, tc.wantPro)
+			}
+			if !tc.wantPro && m.Status().AutoSync {
+				t.Fatal("expected AutoSync disabled for non-Pro account")
+			}
+		})
+	}
+
+	// Timeout error produces actionable message without leaking secret token or internal URL.
+	timeoutClient := &http.Client{
+		Transport: stubRoundTripper{fn: func(r *http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}},
+	}
+	mTimeout := NewManager(openTestDB(t), timeoutClient)
+	mTimeout.SetBaseURL("https://secret-cloud.internal")
+	mTimeout.session = Session{LoggedIn: true, Token: "secret-bearer-token-999", UserID: "u1"}
+	_, err := mTimeout.RefreshAccount(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "proxy") {
+		t.Fatalf("expected actionable timeout error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-bearer-token-999") || strings.Contains(err.Error(), "secret-cloud.internal") {
+		t.Fatalf("timeout error leaked secret/URL: %v", err)
+	}
+
+	// Network/connection error produces actionable message without leaking secret token or internal URL.
+	netClient := &http.Client{
+		Transport: stubRoundTripper{fn: func(r *http.Request) (*http.Response, error) {
+			return nil, http.ErrHandlerTimeout
+		}},
+	}
+	mNet := NewManager(openTestDB(t), netClient)
+	mNet.SetBaseURL("https://secret-cloud.internal")
+	mNet.session = Session{LoggedIn: true, Token: "secret-bearer-token-999", UserID: "u1"}
+	_, err = mNet.RefreshAccount(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "FreeLLM.net") || !strings.Contains(err.Error(), "proxy") {
+		t.Fatalf("expected actionable network error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-bearer-token-999") || strings.Contains(err.Error(), "secret-cloud.internal") {
+		t.Fatalf("network error leaked secret/URL: %v", err)
+	}
+}

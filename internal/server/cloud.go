@@ -172,8 +172,11 @@ func (s *Server) handleAPICloudLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.OpenBrowser {
-		_ = openExternalStarter(authURL)
+		if err := openExternalStarter(authURL); err != nil {
+			log.Printf("[Cloud] failed to open external browser for OAuth login: %v", err)
+		}
 	}
+	s.trackCloudSync("login_started")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":  true,
 		"auth_url": authURL,
@@ -194,6 +197,7 @@ func (s *Server) handleAPICloudCallback(w http.ResponseWriter, r *http.Request) 
 	state := q.Get("state")
 	if oauthErr := strings.TrimSpace(q.Get("error")); oauthErr != "" {
 		s.cloud.DiscardPendingAuth(state)
+		s.trackCloudSync("login_failed")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)
 		msg := "FreeLLM.net authorization was cancelled. Close this window and try again."
@@ -206,10 +210,19 @@ func (s *Server) handleAPICloudCallback(w http.ResponseWriter, r *http.Request) 
 
 	_, err := s.cloud.HandleCallback(r.Context(), code, state)
 	if err != nil {
+		s.trackCloudSync("login_failed")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, `<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:60px"><h2>FreeLLM.net Authorization Failed</h2><p>%s</p></body></html>`, html.EscapeString(err.Error()))
 		return
+	}
+
+	s.trackCloudSync("login_succeeded")
+	s.mu.RLock()
+	onLoginComplete := s.onCloudLoginComplete
+	s.mu.RUnlock()
+	if onLoginComplete != nil {
+		onLoginComplete()
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -233,6 +246,7 @@ func (s *Server) handleAPICloudSync(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, cloud.ErrProRequired):
 			code = "pro_required"
 			status = http.StatusPaymentRequired
+			s.trackCloudSync("pro_gate_hit")
 		case errors.Is(err, cloud.ErrSessionRevoked):
 			code = "session_revoked"
 			status = http.StatusUnauthorized
@@ -245,6 +259,7 @@ func (s *Server) handleAPICloudSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.trackCloudSync("sync")
 	_ = json.NewEncoder(w).Encode(res)
 }
 
@@ -256,8 +271,12 @@ func (s *Server) handleAPICloudLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.configWriteMu.Lock()
 	defer s.configWriteMu.Unlock()
+	wasLoggedIn := s.cloud != nil && s.cloud.Status().LoggedIn
 	if s.cloud != nil {
 		s.cloud.Logout(r.Context())
+	}
+	if wasLoggedIn {
+		s.trackCloudSync("logout")
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
@@ -383,6 +402,7 @@ func (s *Server) handleAPIDeepLinkConfirm(w http.ResponseWriter, r *http.Request
 	}
 	s.deepLinkMu.Unlock()
 
+	s.trackCloudSync("deeplink_import")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"name":    importedName,
@@ -432,6 +452,9 @@ func (s *Server) handleAPICloudResources(w http.ResponseWriter, r *http.Request)
 	if r.Method == http.MethodGet {
 		preview, err := s.cloud.PreviewResources(r.Context(), r.URL.Query().Get("kind"))
 		if err != nil {
+			if errors.Is(err, cloud.ErrProRequired) {
+				s.trackCloudSync("pro_gate_hit")
+			}
 			cloudAPIError(w, err)
 			return
 		}
@@ -456,6 +479,9 @@ func (s *Server) handleAPICloudResources(w http.ResponseWriter, r *http.Request)
 	expectedUID := s.cloud.Status().UserID
 	payload, err := s.cloud.ImportResources(r.Context(), body.Kind, body.Mode, body.IDs)
 	if err != nil {
+		if errors.Is(err, cloud.ErrProRequired) {
+			s.trackCloudSync("pro_gate_hit")
+		}
 		cloudAPIError(w, err)
 		return
 	}
@@ -490,6 +516,16 @@ func (s *Server) handleAPICloudResources(w http.ResponseWriter, r *http.Request)
 		version = payload.CatalogVersion
 	}
 	s.cloud.MarkImported(version, body.Kind == "catalog" && body.Mode == "claim")
+	switch {
+	case body.Kind == "vault":
+		s.trackCloudSync("vault_import")
+	case body.Kind == "catalog" && body.Mode == "claim":
+		s.trackCloudSync("catalog_claim")
+	case body.Kind == "catalog" && body.Mode == "update":
+		s.trackCloudSync("catalog_update")
+	default:
+		s.trackCloudSync("sync")
+	}
 	_ = json.NewEncoder(w).Encode(result)
 }
 func (s *Server) handleAPICloudPreferences(w http.ResponseWriter, r *http.Request) {
@@ -512,11 +548,17 @@ func (s *Server) handleAPICloudPreferences(w http.ResponseWriter, r *http.Reques
 	}
 	if body.AutoSync {
 		if _, err := s.cloud.RefreshAccount(r.Context()); err != nil {
+			if errors.Is(err, cloud.ErrProRequired) {
+				s.trackCloudSync("pro_gate_hit")
+			}
 			cloudAPIError(w, err)
 			return
 		}
 	}
 	if err := s.cloud.SetAutoSync(body.AutoSync); err != nil {
+		if errors.Is(err, cloud.ErrProRequired) {
+			s.trackCloudSync("pro_gate_hit")
+		}
 		cloudAPIError(w, err)
 		return
 	}

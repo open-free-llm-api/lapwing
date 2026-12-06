@@ -256,7 +256,7 @@ func (m *Manager) HandleCallback(ctx context.Context, code, state string) (Sessi
 		sess.Email = acct.Email
 		sess.Name = acct.Name
 		sess.AvatarURL = acct.AvatarURL
-		if acct.IsPro || strings.EqualFold(acct.Plan, "pro") || strings.EqualFold(acct.Plan, "lifetime") {
+		if isProPlan(acct.IsPro, acct.Plan) {
 			sess.IsPro = true
 		}
 		if sess.Plan == "" {
@@ -266,7 +266,7 @@ func (m *Manager) HandleCallback(ctx context.Context, code, state string) (Sessi
 			sess.PlanExpiresAt = acct.PlanExpiresAt
 		}
 	}
-	if strings.EqualFold(sess.Plan, "pro") || strings.EqualFold(sess.Plan, "lifetime") {
+	if isProPlan(sess.IsPro, sess.Plan) {
 		sess.IsPro = true
 	}
 
@@ -378,7 +378,7 @@ func (m *Manager) FetchSync(ctx context.Context) (*SyncResponse, bool, error) {
 	}
 	m.session.LastSyncAt = now
 	if acct := syncResp.Account; acct != nil {
-		m.session.IsPro = acct.IsPro || strings.EqualFold(acct.Plan, "pro") || strings.EqualFold(acct.Plan, "lifetime")
+		m.session.IsPro = isProPlan(acct.IsPro, acct.Plan)
 		if acct.Plan != "" {
 			m.session.Plan = acct.Plan
 		}

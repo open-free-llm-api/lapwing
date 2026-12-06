@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	stdpath "path"
 	"path/filepath"
 	"regexp"
@@ -35,6 +34,7 @@ import (
 	"github.com/open-free-llm-api/lapwing/internal/metrics"
 	"github.com/open-free-llm-api/lapwing/internal/model"
 	"github.com/open-free-llm-api/lapwing/internal/router"
+	"github.com/open-free-llm-api/lapwing/internal/telemetry"
 	"github.com/open-free-llm-api/lapwing/internal/trace"
 	"github.com/open-free-llm-api/lapwing/web"
 )
@@ -68,12 +68,16 @@ type Server struct {
 	router           *router.Router
 	metrics          *metrics.Manager
 	cloud            *cloud.Manager
+	telemetry        *telemetry.Client
+	appMode          string
+	uiLanguage       string
 	client           *http.Client
 	adapters         map[string]adapter.UpstreamAdapter
 	paused           bool
-	onLanguageChange func(lang string)
-	onStopRequest    func()
-	quitRestoreOnce  sync.Once
+	onLanguageChange     func(lang string)
+	onStopRequest        func()
+	onCloudLoginComplete func()
+	quitRestoreOnce      sync.Once
 	configWriteMu    sync.Mutex
 	cloudSyncMu      sync.Mutex
 	deepLinkMu        sync.Mutex
@@ -117,13 +121,23 @@ func (s *Server) SetOnStopRequest(cb func()) {
 	s.onStopRequest = cb
 }
 
+func (s *Server) SetOnCloudLoginComplete(cb func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onCloudLoginComplete = cb
+}
+
 func (s *Server) AttachMetrics(m *metrics.Manager) {
 	s.mu.Lock()
 	s.metrics = m
 	c := s.cloud
+	tc := s.telemetry
 	s.mu.Unlock()
 	if c != nil && m != nil {
 		c.AttachDB(m.DB())
+	}
+	if tc != nil && m != nil {
+		tc.AttachDB(m.DB())
 	}
 }
 
@@ -163,7 +177,7 @@ func NewServer(cfg *config.Config, r *router.Router, m *metrics.Manager, client 
 		}
 		return cloud.NewManager(nil, client)
 	}()
-	return &Server{
+	srv := &Server{
 		cfg:            cfg,
 		configPath:     strings.TrimSpace(configPath),
 		listenPort:     port,
@@ -171,9 +185,12 @@ func NewServer(cfg *config.Config, r *router.Router, m *metrics.Manager, client 
 		router:         r,
 		metrics:        m,
 		cloud:          dbPtr,
+		appMode:        "cli",
 		client:         client,
 		adapters:       adapters,
 	}
+	srv.telemetry = srv.newTelemetryClient()
+	return srv
 }
 
 func isAllowedHostHeader(hostHeader string, allowLAN bool) bool {
@@ -294,25 +311,6 @@ func isProxyInferenceOrModelEndpoint(p string) bool {
 		strings.HasPrefix(p, "/models/")
 }
 
-func defaultOpenExternal(targetURL string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", targetURL)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
-	default:
-		cmd = exec.Command("xdg-open", targetURL)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() {
-		_ = cmd.Wait()
-	}()
-	return nil
-}
-
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 
@@ -367,6 +365,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/providers/models/status", s.handleAPIProviderModelsStatus)
 	mux.HandleFunc("/api/models/test", s.handleAPIModelTest)
 	mux.HandleFunc("/api/ui/settings", s.handleAPIUISettings)
+	mux.HandleFunc("/api/telemetry/preview", s.handleAPITelemetryPreview)
+	mux.HandleFunc("/api/telemetry/reset-id", s.handleAPITelemetryResetID)
 	mux.HandleFunc("/api/open-external", s.handleAPIOpenExternal)
 	mux.HandleFunc("/api/gateway/reload", s.handleAPIGatewayReload)
 	mux.HandleFunc("/api/gateway/toggle", s.handleAPIGatewayToggle)
@@ -839,7 +839,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.router.ExecuteWithRouting(r.Context(), codexReq.Model, codexReq)
+	res, err := s.executeLLMWithTelemetry(r.Context(), telemetry.ProtocolOpenAIResponses, codexReq)
 	if err != nil {
 		log.Printf("[Responses] request error: %v", err)
 		statusCode, errType, errCode := classifyUpstreamError(err)
@@ -1019,7 +1019,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.router.ExecuteWithRouting(r.Context(), codexReq.Model, codexReq)
+	res, err := s.executeLLMWithTelemetry(r.Context(), telemetry.ProtocolOpenAIChat, codexReq)
 	if err != nil {
 		statusCode, errType, errCode := classifyUpstreamError(err)
 		w.Header().Set("Content-Type", "application/json")
@@ -1663,6 +1663,7 @@ func (s *Server) handleAPIUISettings(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, "failed to save settings: "+err.Error())
 			return
 		}
+		s.SetUILanguage(body.Language)
 
 		s.mu.RLock()
 		cb := s.onLanguageChange
@@ -1695,13 +1696,12 @@ func (s *Server) handleAPIOpenExternal(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	rawURL := strings.TrimSpace(req.URL)
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Host == "" || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
-		writeJSONError(w, http.StatusBadRequest, "invalid url: only http and https URLs are allowed")
+	safeURL, err := validateExternalHTTPURL(req.URL)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := openExternalStarter(parsed.String()); err != nil {
+	if err := openExternalStarter(safeURL); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to open external URL: "+err.Error())
 		return
 	}
@@ -2098,6 +2098,7 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 			safeProviders[i] = pCopy
 		}
 		safeCfg.Providers = safeProviders
+		safeCfg.TelemetryEnabled = config.BoolPtr(curCfg.IsTelemetryEnabled())
 		if s.metrics != nil && s.metrics.DBPath() != "" {
 			safeCfg.DBPath = s.metrics.DBPath()
 		}
@@ -2206,6 +2207,9 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if newCfg.MinimizeToTray == nil {
 			newCfg.MinimizeToTray = config.BoolPtr(curCfg.IsMinimizeToTrayEnabled())
+		}
+		if newCfg.TelemetryEnabled == nil {
+			newCfg.TelemetryEnabled = config.BoolPtr(curCfg.IsTelemetryEnabled())
 		}
 		if _, hasFB := rawFields["fallback_model"]; !hasFB {
 			newCfg.FallbackModel = curCfg.FallbackModel
@@ -2378,6 +2382,7 @@ func (s *Server) handleAPIAgentApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.trackAgentAction(req.Agent, "connect")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": fmt.Sprintf("Configured %s to use local gateway (model: %s)", req.Agent, req.Model),
@@ -2443,6 +2448,7 @@ func (s *Server) handleAPIAgentConfigOnly(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.trackAgentAction(req.Agent, "direct_mode")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"success": true,
 			"message": "Official direct credentials and config saved (no local proxy configured)",
@@ -2521,6 +2527,7 @@ func (s *Server) handleAPIAgentApplyProvider(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	s.trackAgentAction(req.Agent, "direct_mode")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":         true,
 		"active_provider": src.Name,
@@ -2547,6 +2554,7 @@ func (s *Server) handleAPIAgentRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.trackAgentAction(req.Agent, "restore")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": fmt.Sprintf("Restored original local configuration for %s", req.Agent),
@@ -3788,7 +3796,7 @@ func (s *Server) handleResponsesStream(w http.ResponseWriter, r *http.Request, c
 	}
 
 	streamedToolCount := 0
-	res, err := s.router.ExecuteStreamWithRouting(r.Context(), codexReq.Model, codexReq, func(chunk model.StreamChunk) error {
+	res, err := s.executeLLMStreamWithTelemetry(r.Context(), telemetry.ProtocolOpenAIResponses, codexReq, func(chunk model.StreamChunk) error {
 		if chunk.ProviderUsed != "" {
 			streamMu.Lock()
 			activeProvider = chunk.ProviderUsed
@@ -4101,7 +4109,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, codexR
 		return c
 	}
 
-	res, err := s.router.ExecuteStreamWithRouting(r.Context(), codexReq.Model, codexReq, func(chunk model.StreamChunk) error {
+	res, err := s.executeLLMStreamWithTelemetry(r.Context(), telemetry.ProtocolOpenAIChat, codexReq, func(chunk model.StreamChunk) error {
 		if chunk.ReasoningText != "" {
 			emittedReasoning = true
 			sendChunk(chunk.ProviderUsed, map[string]interface{}{"reasoning_content": chunk.ReasoningText}, nil)

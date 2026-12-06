@@ -29,11 +29,19 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
   const [gatewayPaused, setGatewayPaused] = useState<boolean>(false)
   const [cloudSession, setCloudSession] = useState<CloudSession | null>(null)
-  const [cloudImportModal, setCloudImportModal] = useState<{ open: boolean; mode: 'vault' | 'catalog' }>({
+  const [cloudImportModal, setCloudImportModal] = useState<{
+    open: boolean
+    mode: 'vault' | 'catalog'
+    upgrade?: boolean
+  }>({
     open: false,
     mode: 'vault',
+    upgrade: false,
   })
   const [cloudRefreshNonce, setCloudRefreshNonce] = useState<number>(0)
+  const pendingCloudLoginRef = useRef<{ mode: 'vault' | 'catalog'; startedAt: number } | null>(null)
+  const prevCloudLoggedInRef = useRef<boolean | null>(null)
+  const [waitingForCloudLogin, setWaitingForCloudLogin] = useState(false)
   const [settingsSection, setSettingsSection] = useState<string>('')
   const [pendingDeepLink, setPendingDeepLink] = useState<DeepLinkPending | null>(null)
   const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null)
@@ -57,6 +65,67 @@ export const App: React.FC = () => {
       }
     }
   }, [])
+
+  const openCloudImport = useCallback((mode: 'vault' | 'catalog', options?: { upgrade?: boolean }) => {
+    setCloudImportModal({ open: true, mode, upgrade: Boolean(options?.upgrade) })
+  }, [])
+
+  const handleCloudLoginStarted = useCallback((mode: 'vault' | 'catalog') => {
+    if (prevCloudLoggedInRef.current === null) {
+      prevCloudLoggedInRef.current = false
+    }
+    pendingCloudLoginRef.current = { mode, startedAt: Date.now() }
+    setWaitingForCloudLogin(true)
+  }, [])
+
+  // Smoothly open CloudImportModal once ONLY after an explicit user-initiated login transitions false -> true.
+  useEffect(() => {
+    if (!cloudSession) return
+    const isNowLoggedIn = Boolean(cloudSession.logged_in)
+    const wasLoggedIn = prevCloudLoggedInRef.current
+    prevCloudLoggedInRef.current = isNowLoggedIn
+
+    if (wasLoggedIn === false && isNowLoggedIn && pendingCloudLoginRef.current) {
+      const pending = pendingCloudLoginRef.current
+      pendingCloudLoginRef.current = null
+      setWaitingForCloudLogin(false)
+      if (Date.now() - pending.startedAt < 15 * 60 * 1000) {
+        setCloudImportModal((prev) => (prev.open ? prev : { open: true, mode: pending.mode, upgrade: false }))
+      }
+    } else if (isNowLoggedIn && pendingCloudLoginRef.current) {
+      pendingCloudLoginRef.current = null
+      setWaitingForCloudLogin(false)
+    }
+  }, [cloudSession])
+
+  // Check local /api/cloud/status while an explicit user-initiated OAuth login is in flight.
+  useEffect(() => {
+    if (!waitingForCloudLogin) return
+    let stopped = false
+    const checkLocalStatus = async () => {
+      if (stopped || !pendingCloudLoginRef.current) return
+      if (Date.now() - pendingCloudLoginRef.current.startedAt > 3 * 60 * 1000) {
+        setWaitingForCloudLogin(false)
+        return
+      }
+      const res = await api.getCloudStatus().catch(() => null)
+      if (!stopped && res) {
+        setCloudSession(res)
+      }
+    }
+    const timer = window.setInterval(() => void checkLocalStatus(), 2500)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkLocalStatus()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [waitingForCloudLogin])
 
   const loadGlobalData = async () => {
     try {
@@ -237,9 +306,12 @@ export const App: React.FC = () => {
       <CloudImportModal
         open={cloudImportModal.open}
         mode={cloudImportModal.mode}
+        initialUpgrade={Boolean(cloudImportModal.upgrade)}
         session={cloudSession}
-        onClose={() => setCloudImportModal((prev) => ({ ...prev, open: false }))}
+        onClose={() => setCloudImportModal((prev) => ({ ...prev, open: false, upgrade: false }))}
         onSessionChanged={loadGlobalData}
+        onLoginStarted={handleCloudLoginStarted}
+        onNotify={showToast}
         onImported={async (msg) => {
           await loadGlobalData()
           setCloudRefreshNonce((n) => n + 1)
@@ -273,7 +345,7 @@ export const App: React.FC = () => {
           setSettingsSection('cloud')
           setCurrentTab('settings')
         }}
-        onOpenCloudImport={(mode) => setCloudImportModal({ open: true, mode })}
+        onOpenCloudImport={(mode) => openCloudImport(mode)}
         onOpenAbout={() => {
           setSettingsSection('about')
           setCurrentTab('settings')
@@ -286,6 +358,8 @@ export const App: React.FC = () => {
           {currentTab === 'overview' && (
             <OverviewPage
               onStatusChange={(paused) => setGatewayPaused(paused)}
+              onOpenCloudImport={(mode) => openCloudImport(mode)}
+              cloudRefreshNonce={cloudRefreshNonce}
               onNavigateTab={(tab: string, extra?: any) => {
                 if (tab === 'playground') {
                   setPlaygroundProvider(extra?.provider || '')
@@ -310,7 +384,7 @@ export const App: React.FC = () => {
               openAddNonce={providerOpenAddNonce}
               onAddNonceConsumed={() => setProviderOpenAddNonce(0)}
               cloudRefreshNonce={cloudRefreshNonce}
-              onOpenCloudImport={(mode) => setCloudImportModal({ open: true, mode })}
+              onOpenCloudImport={(mode) => openCloudImport(mode)}
               onNotify={showToast}
               onNavigateTab={(tab, extra) => {
                 if (extra?.provider) {
@@ -385,7 +459,7 @@ export const App: React.FC = () => {
                 await loadGlobalData()
                 setCloudRefreshNonce((n) => n + 1)
               }}
-              onOpenCloudImport={(mode) => setCloudImportModal({ open: true, mode })}
+              onOpenCloudImport={(mode, options) => openCloudImport(mode, options)}
               updateInfo={updateInfo}
               onUpdateChecked={setUpdateInfo}
               onNotify={showToast}

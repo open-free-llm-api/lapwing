@@ -313,3 +313,77 @@ func TestLaunchAtLoginEscapingAndLabelAlignment(t *testing.T) {
 		t.Fatal("expected desktop file removed when disabled")
 	}
 }
+
+func TestTelemetryEnabledDefaultsCloneSaveLoadAndBackup(t *testing.T) {
+	var nilCfg *Config
+	if !nilCfg.IsTelemetryEnabled() {
+		t.Fatal("nil Config.IsTelemetryEnabled() must default to true")
+	}
+	emptyCfg := &Config{}
+	if !emptyCfg.IsTelemetryEnabled() {
+		t.Fatal("nil TelemetryEnabled field must default to true")
+	}
+
+	orig := &Config{
+		Host:             "127.0.0.1",
+		Port:             "8399",
+		DefaultModel:     "auto",
+		TelemetryEnabled: BoolPtr(false),
+	}
+	if orig.IsTelemetryEnabled() {
+		t.Fatal("expected IsTelemetryEnabled() == false when explicitly disabled")
+	}
+	cloned := orig.Clone()
+	if cloned.IsTelemetryEnabled() {
+		t.Fatal("Clone() dropped TelemetryEnabled=false")
+	}
+	*cloned.TelemetryEnabled = true
+	if orig.IsTelemetryEnabled() {
+		t.Fatal("Clone() aliased TelemetryEnabled pointer with original config")
+	}
+
+	tmpDir := t.TempDir()
+	t.Setenv("GATEWAY_HOME", tmpDir)
+	t.Setenv("GATEWAY_DATA_DIR", tmpDir)
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	t.Setenv("GATEWAY_CONFIG", cfgPath)
+
+	// Missing file defaults TelemetryEnabled to true.
+	defaultLoaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig default failed: %v", err)
+	}
+	if !defaultLoaded.IsTelemetryEnabled() {
+		t.Fatal("expected LoadConfig default TelemetryEnabled to be true")
+	}
+
+	// Save false and reload -> must persist as false.
+	defaultLoaded.TelemetryEnabled = BoolPtr(false)
+	if err := SaveConfig(cfgPath, defaultLoaded); err != nil {
+		t.Fatalf("SaveConfig(false) failed: %v", err)
+	}
+	reloadedFalse, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig after false save failed: %v", err)
+	}
+	if reloadedFalse.IsTelemetryEnabled() {
+		t.Fatal("expected reloaded TelemetryEnabled to be false")
+	}
+
+	// Backup round-trip in replace mode preserves TelemetryEnabled=false.
+	rawBackup, _, err := ExportEncryptedBackup(reloadedFalse, "", false)
+	if err != nil {
+		t.Fatalf("ExportEncryptedBackup failed: %v", err)
+	}
+	_, payload, err := ParseAndDecryptBackup(rawBackup, "")
+	if err != nil {
+		t.Fatalf("ParseAndDecryptBackup failed: %v", err)
+	}
+	merged, err := MergeImportedConfig(&Config{TelemetryEnabled: BoolPtr(true)}, payload, "replace", false)
+	if err != nil {
+		t.Fatalf("MergeImportedConfig failed: %v", err)
+	}
+	if merged.IsTelemetryEnabled() {
+		t.Fatal("expected backup replace to preserve TelemetryEnabled=false")
+	}
+}

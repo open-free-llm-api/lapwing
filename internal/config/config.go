@@ -38,6 +38,7 @@ type Config struct {
 	VerboseLogging   bool             `json:"verbose_logging" toml:"verbose_logging"`
 	LaunchAtLogin    bool             `json:"launch_at_login" toml:"launch_at_login"`
 	MinimizeToTray   *bool            `json:"minimize_to_tray,omitempty" toml:"minimize_to_tray,omitempty"`
+	TelemetryEnabled *bool            `json:"telemetry_enabled,omitempty" toml:"telemetry_enabled,omitempty"`
 	Providers        []ProviderConfig `json:"providers" toml:"providers"`
 	Routes           []RouteConfig    `json:"routes,omitempty" toml:"routes,omitempty"`
 }
@@ -87,6 +88,13 @@ func (c *Config) IsMinimizeToTrayEnabled() bool {
 	return *c.MinimizeToTray
 }
 
+func (c *Config) IsTelemetryEnabled() bool {
+	if c == nil || c.TelemetryEnabled == nil {
+		return true
+	}
+	return *c.TelemetryEnabled
+}
+
 // Clone returns a deep copy of Config so concurrent routing reads and admin writes cannot race.
 func (c *Config) Clone() *Config {
 	if c == nil {
@@ -104,6 +112,10 @@ func (c *Config) Clone() *Config {
 	if c.MinimizeToTray != nil {
 		v := *c.MinimizeToTray
 		cp.MinimizeToTray = &v
+	}
+	if c.TelemetryEnabled != nil {
+		v := *c.TelemetryEnabled
+		cp.TelemetryEnabled = &v
 	}
 	if c.ActiveProviders != nil {
 		cp.ActiveProviders = make([]string, len(c.ActiveProviders))
@@ -394,8 +406,9 @@ func LoadConfig(path string) (*Config, error) {
 		ActiveProviders: []string{"gcp", "aistudio"},
 		AffinityPolicy:  "sticky",
 		AllowLAN:        os.Getenv("ALLOW_LAN") == "true",
-		AutoFallback:    BoolPtr(true),
-		MinimizeToTray:  BoolPtr(true),
+		AutoFallback:     BoolPtr(true),
+		MinimizeToTray:   BoolPtr(true),
+		TelemetryEnabled: BoolPtr(true),
 		Providers: []ProviderConfig{
 			{
 				Name:      "gcp",
@@ -510,6 +523,9 @@ func mergeConfig(dst *Config, src Config, rawMaps ...map[string]interface{}) {
 	}
 	if src.MinimizeToTray != nil {
 		dst.MinimizeToTray = BoolPtr(*src.MinimizeToTray)
+	}
+	if src.TelemetryEnabled != nil {
+		dst.TelemetryEnabled = BoolPtr(*src.TelemetryEnabled)
 	}
 	if hasRawKey(raw, "providers") || len(src.Providers) > 0 {
 		dst.Providers = src.Providers

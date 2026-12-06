@@ -35,7 +35,7 @@ func main() {
 		targetConfig = *configPathLong
 	}
 
-	gw, err := gateway.Setup(targetConfig)
+	gw, err := gateway.SetupWithOptions(targetConfig, gateway.Options{AppMode: "cli"})
 	if err != nil {
 		log.Fatalf("[Server] gateway setup failed: %v", err)
 	}

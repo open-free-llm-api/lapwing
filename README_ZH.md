@@ -167,6 +167,8 @@ chmod +x lapwing
 ./lapwing
 ```
 
+SSH 隧道访问控制台、`curl`/HTTP API 配置、加密备份迁移与 `systemd` 后台服务配置详见 **[无头 CLI 配置指南](docs/cli-guide.zh.md)**。
+
 <details>
 <summary><strong>校验下载文件完整性（SHA256，可选）</strong></summary>
 
@@ -343,7 +345,7 @@ Lapwing 在设计上专门避开了最容易触发上游封号的两大雷区：
 - `config.toml`：设备级非敏感参数（端口、亲缘策略、日志保留天数等）
 - `backups/`：Agent 原始配置归档与数据库备份快照
 
-所有推理请求均由你本机直接发往你配置的上游服务商。FreeLLM 云端账号完全可选，不登录即可完整使用全部本地功能。
+所有推理请求均由你本机直接发往你配置的上游服务商。FreeLLM 云端账号完全可选，不登录即可完整使用全部本地功能。可选的匿名用量遥测（绝不采集提示词、API 密钥或 Base URL）可在 **设置 → 匿名遥测** 中一键关闭，也可通过 `DO_NOT_TRACK=1` / `LAPWING_TELEMETRY=0` 环境变量禁用。
 
 </details>
 
@@ -357,7 +359,7 @@ Lapwing 默认启用 **会话粘性（`affinity_policy = "sticky"`）**，会根
 <details>
 <summary><strong>支持在没有桌面环境的 Linux 服务器或 SSH 下运行吗？</strong></summary>
 
-支持。除原生桌面客户端（`lapwing-desktop`）外，Lapwing 官方原生提供三端单文件无头 CLI 服务端（`lapwing`），内嵌完整的 Web 控制台与全部网关功能，开箱即用于服务器、SSH 与容器环境。
+支持。除原生桌面客户端（`lapwing-desktop`）外，Lapwing 官方原生提供三端单文件无头 CLI 服务端（`lapwing`），内嵌完整的 Web 控制台与全部网关功能，开箱即用于服务器、SSH 与容器环境；完整配置与部署说明请参见 [无头 CLI 配置指南](docs/cli-guide.zh.md)。
 
 </details>
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Cloud, KeyRound, RefreshCw, LogOut, Settings, ChevronUp, Loader2 } from 'lucide-react'
+import { Cloud, KeyRound, RefreshCw, LogOut, Settings, ChevronUp, Loader2, HelpCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api, CloudSession } from '../api'
 
@@ -32,6 +32,9 @@ export const CloudAccountMenu: React.FC<Props> = ({
   const container = useRef<HTMLDivElement>(null)
   const msg = (key: string) => t(`cloud.panel_${key}`)
 
+  const loggedIn = !!session?.logged_in
+  const shortDate = formatShortDate(session?.catalog_version)
+
   useEffect(() => {
     if (!open) return
     const onPointerDown = (e: PointerEvent) => {
@@ -48,30 +51,18 @@ export const CloudAccountMenu: React.FC<Props> = ({
     }
   }, [open])
 
-  const loggedIn = !!session?.logged_in
-  const shortDate = formatShortDate(session?.catalog_version)
-
-  const handleTriggerClick = async () => {
-    if (busy) return
-    if (!loggedIn) {
-      setBusy(true)
-      try {
-        await api.cloudLogin(true)
-        onNotify?.(msg('login_opened'), 'info')
-      } catch (e: any) {
-        onNotify?.(e?.message || msg('failed'), 'error')
-      } finally {
-        setBusy(false)
-      }
-      return
-    }
-    setOpen((prev) => !prev)
-  }
-
   const handleOpenImport = (mode: 'vault' | 'catalog') => {
     setOpen(false)
     if (onOpenCloudImport) {
       onOpenCloudImport(mode)
+    } else {
+      onOpenAccountSettings()
+    }
+  }
+
+  const handleUnauthenticatedClick = () => {
+    if (onOpenCloudImport) {
+      onOpenCloudImport('catalog')
     } else {
       onOpenAccountSettings()
     }
@@ -94,30 +85,81 @@ export const CloudAccountMenu: React.FC<Props> = ({
 
   return (
     <div ref={container} className="relative">
-      <button
-        type="button"
-        disabled={busy}
-        aria-expanded={loggedIn ? open : undefined}
-        onClick={() => void handleTriggerClick()}
-        title={collapsed ? (loggedIn ? session?.email || 'FreeLLM' : msg('connect')) : undefined}
-        className={`w-full rounded-xl border transition-all cursor-pointer disabled:opacity-60 ${
-          loggedIn
-            ? 'border-slate-200/80 bg-slate-50/90 hover:bg-slate-100/90 text-label-slate-700'
-            : 'border-slate-200/80 bg-slate-50/70 hover:bg-violet-50/60 hover:border-violet-200 text-label-slate-600'
-        } ${collapsed ? 'p-2 flex justify-center' : 'px-3 py-2.5 text-left'}`}
-      >
-        <div className={`flex items-center gap-2 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
-          {busy ? (
-            <Loader2 className="w-4 h-4 shrink-0 animate-spin text-label-violet-600" />
-          ) : (
-            <Cloud className={`w-4 h-4 shrink-0 ${loggedIn && session?.is_pro ? 'text-label-violet-600' : 'text-label-slate-500'}`} />
-          )}
-          {!collapsed && (
-            <>
+      {!loggedIn ? (
+        collapsed ? (
+          <button
+            type="button"
+            onClick={handleUnauthenticatedClick}
+            title={msg('connect')}
+            className="w-full rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-violet-50/60 hover:border-violet-200 text-label-slate-600 p-2 flex justify-center transition-all cursor-pointer"
+          >
+            <Cloud className="w-4 h-4 shrink-0 text-label-slate-500" />
+          </button>
+        ) : (
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={handleUnauthenticatedClick}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                handleUnauthenticatedClick()
+              }
+            }}
+            className="w-full rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-violet-50/60 hover:border-violet-200 text-label-slate-600 px-3 py-2.5 text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/30"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Cloud className="w-4 h-4 shrink-0 text-label-slate-500" />
               <span className="truncate text-xs font-semibold text-label-slate-700">
-                {loggedIn ? 'FreeLLM' : msg('connect')}
+                {msg('connect')}
               </span>
-              {loggedIn && (
+              <button
+                type="button"
+                title={t('cloud.sidebar_about')}
+                aria-label={t('cloud.sidebar_about')}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void api.openExternal('https://freellm.net/about?utm_source=lapwing&utm_campaign=sidebar_about#lapwing')
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.stopPropagation()
+                  }
+                }}
+                className="ml-auto shrink-0 p-0.5 rounded-md text-label-slate-400 hover:text-label-violet-600 hover:bg-slate-200/60 transition-colors cursor-pointer"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="mt-1 text-[10px] leading-snug text-label-slate-400 truncate">
+              {t('cloud.sidebar_hint')}
+            </p>
+          </div>
+        )
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          aria-expanded={open}
+          onClick={() => {
+            if (!busy) setOpen((prev) => !prev)
+          }}
+          title={collapsed ? session?.email || 'FreeLLM' : undefined}
+          className={`w-full rounded-xl border border-slate-200/80 bg-slate-50/90 hover:bg-slate-100/90 text-label-slate-700 transition-all cursor-pointer disabled:opacity-60 ${
+            collapsed ? 'p-2 flex justify-center' : 'px-3 py-2.5 text-left'
+          }`}
+        >
+          <div className={`flex items-center gap-2 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
+            {busy ? (
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin text-label-violet-600" />
+            ) : (
+              <Cloud className={`w-4 h-4 shrink-0 ${session?.is_pro ? 'text-label-violet-600' : 'text-label-slate-500'}`} />
+            )}
+            {!collapsed && (
+              <>
+                <span className="truncate text-xs font-semibold text-label-slate-700">
+                  FreeLLM
+                </span>
                 <span
                   className={`ml-auto shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded-md leading-none ${
                     session?.is_pro
@@ -127,27 +169,21 @@ export const CloudAccountMenu: React.FC<Props> = ({
                 >
                   {session?.is_pro ? 'Plus' : msg('free')}
                 </span>
-              )}
-              {loggedIn && (
                 <ChevronUp
                   className={`w-3.5 h-3.5 shrink-0 text-label-slate-400 transition-transform duration-150 ${
                     open ? '' : 'rotate-180'
                   }`}
                 />
-              )}
-            </>
+              </>
+            )}
+          </div>
+          {!collapsed && (
+            <p className="mt-1 text-[10px] leading-snug text-label-slate-400 truncate">
+              {shortDate ? `${t('cloud.directory_short')} ${shortDate}` : session?.email || session?.name}
+            </p>
           )}
-        </div>
-        {!collapsed && (
-          <p className="mt-1 text-[10px] leading-snug text-label-slate-400 truncate">
-            {loggedIn
-              ? shortDate
-                ? `${t('cloud.directory_short')} ${shortDate}`
-                : session?.email || session?.name
-              : msg('invitation')}
-          </p>
-        )}
-      </button>
+        </button>
+      )}
 
       {/* Compact, strictly sidebar-aligned 3-item menu */}
       {open && loggedIn && (

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/open-free-llm-api/lapwing/internal/model"
+	"github.com/open-free-llm-api/lapwing/internal/telemetry"
 )
 
 type anthropicMessagesRequest struct {
@@ -681,7 +682,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	res, err := s.router.ExecuteWithRouting(r.Context(), codexReq.Model, codexReq)
+	res, err := s.executeLLMWithTelemetry(r.Context(), telemetry.ProtocolAnthropicMessages, codexReq)
 	if err != nil {
 		statusCode, errType, _ := classifyUpstreamError(err)
 		writeAnthropicError(w, statusCode, errType, err.Error())
@@ -928,7 +929,7 @@ func (s *Server) handleAnthropicStream(w http.ResponseWriter, r *http.Request, c
 		}
 	}()
 
-	res, err := s.router.ExecuteStreamWithRouting(r.Context(), codexReq.Model, codexReq, func(chunk model.StreamChunk) error {
+	res, err := s.executeLLMStreamWithTelemetry(r.Context(), telemetry.ProtocolAnthropicMessages, codexReq, func(chunk model.StreamChunk) error {
 		streamMu.Lock()
 		defer streamMu.Unlock()
 

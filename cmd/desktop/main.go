@@ -167,7 +167,7 @@ func main() {
 
 	startupLocale := getDesktopLocale(config.LoadUISettings().Language)
 
-	gw, err := gateway.Setup("config.toml")
+	gw, err := gateway.SetupWithOptions("config.toml", gateway.Options{AppMode: "desktop"})
 	if err != nil {
 		errMsg := fmt.Sprintf(startupLocale.StartupSetupFailed, err)
 		gateway.ShowDesktopError(startupLocale.StartupErrorTitle, errMsg)
@@ -191,6 +191,9 @@ func main() {
 	if gw.Server != nil {
 		gw.Server.SetOnStopRequest(func() {
 			app.EmitQuit("web_api_stop")
+		})
+		gw.Server.SetOnCloudLoginComplete(func() {
+			app.EmitShowWindow("cloud_oauth_callback")
 		})
 	}
 
@@ -344,6 +347,9 @@ func main() {
 						return
 					}
 					_ = config.SaveUISettings(config.UISettings{Language: selectedLang})
+					if gw.Server != nil {
+						gw.Server.SetUILanguage(selectedLang)
+					}
 					updateTray(selectedLang)
 					if win != nil && win.Page() != nil {
 						_, _ = win.Page().Eval(fmt.Sprintf("window.__setLanguage && window.__setLanguage('%s')", selectedLang))
@@ -357,6 +363,9 @@ func main() {
 				return
 			}
 			_ = config.SaveUISettings(config.UISettings{Language: selectedLang})
+			if gw.Server != nil {
+				gw.Server.SetUILanguage(selectedLang)
+			}
 			updateTray(selectedLang)
 			if win != nil && win.Page() != nil {
 				_, _ = win.Page().Eval(fmt.Sprintf("window.__setLanguage && window.__setLanguage('%s')", selectedLang))

@@ -167,6 +167,8 @@ chmod +x lapwing
 ./lapwing
 ```
 
+See the **[Headless CLI Configuration Guide](docs/cli-guide.md)** for SSH dashboard tunneling, `curl`/HTTP API setup, encrypted backup migration, and `systemd` service units.
+
 <details>
 <summary><strong>Verify Download Integrity (SHA256, Optional)</strong></summary>
 
@@ -343,7 +345,7 @@ By default, everything stays 100% on your machine under `~/.lapwing/` (or the di
 - `config.toml`: non-sensitive device settings (port, affinity policy, retention days)
 - `backups/`: automatic original config archives and DB snapshots
 
-Inference requests always go directly from your machine to your configured upstream providers. Cloud sign-in (FreeLLM) is completely optional and never required.
+Inference requests always go directly from your machine to your configured upstream providers. Cloud sign-in (FreeLLM) is completely optional and never required. Optional anonymous usage telemetry (never prompts, API keys, or Base URLs) can be disabled in **Settings → Anonymous Telemetry** or via `DO_NOT_TRACK=1` / `LAPWING_TELEMETRY=0`.
 
 </details>
 
@@ -357,7 +359,7 @@ Lapwing defaults to **Sticky Affinity** (`affinity_policy = "sticky"`), which ha
 <details>
 <summary><strong>Can I run Lapwing on a headless Linux server or over SSH?</strong></summary>
 
-Yes. Alongside the native desktop app (`lapwing-desktop`), Lapwing ships an official single-binary headless CLI server (`lapwing`) for macOS, Linux, and Windows. It embeds the exact same web dashboard, API gateway, and agent tooling without requiring a desktop GUI.
+Yes. Alongside the native desktop app (`lapwing-desktop`), Lapwing ships an official single-binary headless CLI server (`lapwing`) for macOS, Linux, and Windows. It embeds the exact same web dashboard, API gateway, and agent tooling without requiring a desktop GUI—see the [Headless CLI Configuration Guide](docs/cli-guide.md) for setup details.
 
 </details>
 

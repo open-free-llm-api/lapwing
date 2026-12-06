@@ -2547,14 +2547,26 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                       <tr>
                         <td colSpan={8} className="py-10 text-center text-label-slate-400 space-y-3">
                           <div>{t('providers.empty_providers')}</div>
-                          <button
-                            type="button"
-                            onClick={handleOpenAdd}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{t('providers.add_upstream')}</span>
-                          </button>
+                          <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={handleOpenAdd}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{t('providers.add_upstream')}</span>
+                            </button>
+                            {onOpenCloudImport && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCloudImport('catalog')}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-slate-200 bg-panel hover:bg-slate-50 hover:border-violet-200 text-label-slate-600 hover:text-label-violet-700 text-xs font-medium transition-all cursor-pointer"
+                              >
+                                <Cloud className="w-3.5 h-3.5 text-label-slate-400" />
+                                <span>{t('providers.empty_cloud_import')}</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ) : null}
@@ -3615,6 +3627,22 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                     </button>
                   ))}
                 </div>
+                {onOpenCloudImport && (
+                  <div className="pt-1.5 pb-2 border-t border-slate-100/80 flex items-center">
+                    <button
+                      type="button"
+                      disabled={isSaving || isBatchTesting}
+                      onClick={() => {
+                        closeAddModal()
+                        onOpenCloudImport('catalog')
+                      }}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Cloud className="w-3 h-3 text-label-slate-400 shrink-0" />
+                      <span>{t('providers.modal_cloud_import_hint')}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

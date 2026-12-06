@@ -4,14 +4,39 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/open-free-llm-api/lapwing/internal/config"
 )
+
+func isProPlan(isPro bool, plan string) bool {
+	if isPro {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(plan)) {
+	case "pro", "plus", "lifetime":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyCloudTransportError(ctx context.Context, err error) error {
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return fmt.Errorf("cloud request canceled")
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("cloud request timed out; check your network or proxy settings")
+	}
+	return fmt.Errorf("unable to reach FreeLLM.net; check your network or proxy settings")
+}
 
 type AccountState struct {
 	Account            *CloudAccount `json:"account"`
@@ -65,7 +90,7 @@ func (m *Manager) resourceRequest(ctx context.Context, method, path string, body
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("cloud request failed")
+		return "", 0, classifyCloudTransportError(ctx, err)
 	}
 	defer resp.Body.Close()
 	m.mu.Lock()
@@ -108,11 +133,13 @@ func (m *Manager) RefreshAccount(ctx context.Context) (*AccountState, error) {
 		return nil, ErrSessionRevoked
 	}
 	a := result.Account
-	m.session.IsPro = a.IsPro
+	effectivePro := isProPlan(a.IsPro, a.Plan)
+	a.IsPro = effectivePro
+	m.session.IsPro = effectivePro
 	m.session.Plan = a.Plan
 	m.session.PlanExpiresAt = a.PlanExpiresAt
 	m.session.CatalogClaimed = result.CatalogClaimed
-	if !a.IsPro {
+	if !effectivePro {
 		m.session.AutoSync = false
 	}
 	if m.db != nil {

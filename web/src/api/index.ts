@@ -264,6 +264,7 @@ export interface GatewayConfig {
   verbose_logging?: boolean
   launch_at_login?: boolean
   minimize_to_tray?: boolean
+  telemetry_enabled?: boolean
   allow_lan: boolean
   providers: ProviderConfig[]
   routes?: RouteConfig[]
@@ -472,6 +473,24 @@ export interface DeepLinkPending {
   source: string
 }
 
+export interface TelemetryPreview {
+  enabled: boolean
+  config_enabled: boolean
+  effective_active: boolean
+  disabled_reason: '' | 'user_disabled' | 'env_disabled' | 'dev_build' | 'no_endpoint'
+  endpoint_configured: boolean
+  endpoint_host: string
+  env_disabled: boolean
+  debug_mode: boolean
+  install_id: string
+  sample_payload: {
+    event: string
+    distinct_id: string
+    timestamp: string
+    properties: Record<string, unknown>
+  }
+}
+
 export interface BackupImportResponse {
   success: boolean
   provider_count: number
@@ -575,6 +594,8 @@ export const api = {
       body: JSON.stringify({ proxy_url }),
     }),
   clearLogs: () => request<{ success: boolean; message: string }>('/api/logs/clear', { method: 'POST' }),
+  getTelemetryPreview: () => request<TelemetryPreview>('/api/telemetry/preview'),
+  resetTelemetryId: () => request<TelemetryPreview>('/api/telemetry/reset-id', { method: 'POST' }),
   saveUISettings: (settings: { language: string }) =>
     request<{ success: boolean }>('/api/ui/settings', {
       method: 'POST',

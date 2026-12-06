@@ -1,4 +1,4 @@
-import { Check, ChevronRight } from 'lucide-react'
+import { Check, ChevronRight, Cloud } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, GatewayConfig, StatsData } from '../api'
 
@@ -8,11 +8,12 @@ interface Props {
   activity: NonNullable<StatsData['setup_activity']>
   paused: boolean
   onNavigate: (tab: string, extra?: Record<string, string>) => void
+  onOpenCloudImport?: (mode: 'vault' | 'catalog') => void
   onResume: () => void
   onSkip: () => void
 }
 
-export function OverviewSetup({ config, agents, activity, paused, onNavigate, onResume, onSkip }: Props) {
+export function OverviewSetup({ config, agents, activity, paused, onNavigate, onOpenCloudImport, onResume, onSkip }: Props) {
   const { t } = useTranslation()
   const providers = config.providers || []
   const active = providers.filter(p => config.active_providers == null || config.active_providers.includes(p.name))
@@ -60,9 +61,21 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
         <p className="mb-4 text-sm leading-6 text-label-slate-700">
           {t(`setup.hint_${action}${action === 'agent' && agent ? '_detected' : ''}`, { agent, provider: provider?.label || provider?.name })}
         </p>
-        <button type="button" onClick={act} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">
-          {t(`setup.action_${action}`)} <ChevronRight size={15} />
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={act} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">
+            {t(`setup.action_${action}`)} <ChevronRight size={15} />
+          </button>
+          {!paused && current === 0 && providers.length === 0 && onOpenCloudImport && (
+            <button
+              type="button"
+              onClick={() => onOpenCloudImport('catalog')}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors"
+            >
+              <Cloud className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('setup.action_cloud_import')}</span>
+            </button>
+          )}
+        </div>
       </div>
     </section>
   )

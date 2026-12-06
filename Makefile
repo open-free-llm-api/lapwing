@@ -10,7 +10,11 @@ VERSION    ?= $(shell bash scripts/version.sh version)
 COMMIT     ?= $(shell bash scripts/version.sh commit)
 BUILD_TIME ?= $(shell bash scripts/version.sh build-time)
 RELEASE_REPO ?= $(shell bash scripts/version.sh release-repo)
+TELEMETRY_ENDPOINT ?= $(shell bash scripts/version.sh telemetry-endpoint)
 LDFLAGS    := -s -w -X github.com/open-free-llm-api/lapwing/internal/server.Version=$(VERSION) -X github.com/open-free-llm-api/lapwing/internal/server.Commit=$(COMMIT) -X github.com/open-free-llm-api/lapwing/internal/server.BuildTime=$(BUILD_TIME) -X github.com/open-free-llm-api/lapwing/internal/server.ReleaseRepo=$(RELEASE_REPO)
+ifneq ($(strip $(TELEMETRY_ENDPOINT)),)
+LDFLAGS    += -X github.com/open-free-llm-api/lapwing/internal/telemetry.DefaultEndpoint=$(TELEMETRY_ENDPOINT)
+endif
 
 .PHONY: all build build-frontend dev-frontend dev preview run desktop run-desktop test clean release-all version bump help
 
