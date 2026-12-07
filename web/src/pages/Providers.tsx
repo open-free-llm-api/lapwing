@@ -214,6 +214,33 @@ const resolveFreeLLMProviderUrl = (
   },
   campaign?: string
 ): string => {
+  const url = resolveFreeLLMProviderUrlBase(p, campaign)
+  // The key flow lands on the provider page's "How to get a free API key"
+  // section instead of the top of a long page. Named provider pages only:
+  // the generic /providers/ index has no such section.
+  if (url && campaign === 'get_key') {
+    try {
+      const path = new URL(url).pathname
+      if (path.startsWith('/providers/') && path !== '/providers/') {
+        return `${url}#quick-start`
+      }
+    } catch {
+      // Not a parseable URL: return it untouched.
+    }
+  }
+  return url
+}
+
+const resolveFreeLLMProviderUrlBase = (
+  p: {
+    cloudId?: string
+    source?: string
+    name?: string
+    baseUrl?: string
+    type?: string
+  },
+  campaign?: string
+): string => {
   if (isLocalNoAuthEndpoint(p.baseUrl)) return ''
 
   const cid = (p.cloudId || '').trim()
