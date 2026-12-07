@@ -70,8 +70,11 @@ jobs:
         run: |
           source ./scripts/version.sh
           LDFLAGS="${LAPWING_LDFLAGS}"
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-macos-arm64 ./cmd/server
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-macos-intel ./cmd/server
+          mkdir -p dist/cli-universal
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/cli-universal/lapwing-darwin-arm64 ./cmd/server
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/cli-universal/lapwing-darwin-amd64 ./cmd/server
+          lipo -create -output dist/release/lapwing-cli-macos dist/cli-universal/lapwing-darwin-arm64 dist/cli-universal/lapwing-darwin-amd64
+          rm -rf dist/cli-universal
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-linux-x64 ./cmd/server
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-windows-x64.exe ./cmd/server
 
@@ -84,14 +87,33 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/release/lapwing-desktop-macos.zip
-            dist/release/lapwing-desktop-windows-x64.zip
-            dist/release/lapwing-desktop-linux-x64.tar.gz
-            dist/release/lapwing-cli-macos-arm64
-            dist/release/lapwing-cli-macos-intel
+            dist/release/lapwing-desktop-macos.dmg
+            dist/release/lapwing-desktop-windows-x64.exe
+            dist/release/lapwing-desktop-linux-x64
+            dist/release/lapwing-cli-macos
             dist/release/lapwing-cli-linux-x64
             dist/release/lapwing-cli-windows-x64.exe
             dist/release/checksums.sha256
           draft: false
           prerelease: ${{ steps.get_version.outputs.prerelease }}
           generate_release_notes: true
+          body: |
+            ## Download — pick ONE file for your system
+
+            | Your system | Download this file | How to run it |
+            |---|---|---|
+            | Windows | `lapwing-desktop-windows-x64.exe` | Double-click — no install, no extraction |
+            | macOS | `lapwing-desktop-macos.dmg` | Open it, drag Lapwing into Applications |
+            | Linux | `lapwing-desktop-linux-x64` | `chmod +x` the file, then run it |
+
+            **Most users only need the desktop app above.** The `lapwing-cli-*` files are the headless server for terminals and servers — no window opens if you run those. `checksums.sha256` only verifies downloads, and the "Source code" archives at the bottom are the raw source code, not the app.
+
+            ## First run — one permission step (required)
+
+            - **macOS desktop**: Lapwing is open-source and not Apple-notarized yet, so macOS blocks the first launch ("damaged" / "cannot be verified"). After dragging Lapwing into Applications, run this once in Terminal, then open the app normally:
+              `xattr -dr com.apple.quarantine /Applications/Lapwing.app`
+            - **macOS CLI**: `chmod +x ./lapwing-cli-macos && xattr -d com.apple.quarantine ./lapwing-cli-macos`
+            - **Windows**: if SmartScreen says "Windows protected your PC", click **More info** → **Run anyway**. No administrator rights are needed.
+            - **Linux**: downloaded files are not executable yet — run `chmod +x` on the file once, then launch it.
+
+            Full installation guide: [docs/install.md](https://github.com/open-free-llm-api/lapwing/blob/main/docs/install.md) · 中文说明见 [README_ZH.md](https://github.com/open-free-llm-api/lapwing/blob/main/README_ZH.md)。
