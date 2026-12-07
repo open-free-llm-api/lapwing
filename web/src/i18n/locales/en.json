@@ -23,6 +23,12 @@
     "unknown": "Setup status is currently unavailable.",
     "retry": "Retry"
   },
+  "update_banner": {
+    "title": "Lapwing {{version}} is available",
+    "desc": "You are on {{current}}",
+    "action": "View update",
+    "dismiss": "Dismiss"
+  },
   "common": {
     "online": "ONLINE",
     "offline": "OFFLINE",

@@ -359,6 +359,11 @@ export const App: React.FC = () => {
             <OverviewPage
               onStatusChange={(paused) => setGatewayPaused(paused)}
               onOpenCloudImport={(mode) => openCloudImport(mode)}
+              updateInfo={updateInfo}
+              onOpenAbout={() => {
+                setSettingsSection('about')
+                setCurrentTab('settings')
+              }}
               cloudRefreshNonce={cloudRefreshNonce}
               onNavigateTab={(tab: string, extra?: any) => {
                 if (tab === 'playground') {

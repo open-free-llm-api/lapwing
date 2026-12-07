@@ -42,6 +42,7 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { CustomSelect } from '../components/CustomSelect'
 import { TelemetrySettingsCard } from '../components/TelemetrySettingsCard'
 import { CloudLoginFallback } from '../components/CloudLoginFallback'
+import { MarkdownNotes } from '../components/MarkdownNotes'
 import { copyToClipboard } from '../utils/clipboard'
 import { formatProviderLabel } from '../utils/providerDisplay'
 
@@ -2280,9 +2281,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     )}
                   </div>
                   {(localUpdateInfo.status === 'update_available' || showRecentUpdates) && localUpdateInfo.release_notes && (
-                    <pre className="text-[11px] text-label-slate-600 whitespace-pre-wrap font-sans bg-white/70 border border-slate-200/70 rounded-xl px-3 py-2 max-h-24 overflow-y-auto leading-relaxed">
-                      {localUpdateInfo.release_notes}
-                    </pre>
+                    <div className="bg-white/70 border border-slate-200/70 rounded-xl px-3 py-2 max-h-40 overflow-y-auto">
+                      <MarkdownNotes source={localUpdateInfo.release_notes} />
+                    </div>
                   )}
                   {localUpdateInfo.status === 'error' && localUpdateInfo.error && (
                     <p className="text-[11px] text-label-rose-600 font-mono break-all">{localUpdateInfo.error}</p>

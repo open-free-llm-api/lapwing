@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo, useRef, useCallback } from 'react'
-import { api, StatsData, LogItem, GatewayConfig, ChartPoint } from '../api'
+import { api, StatsData, LogItem, GatewayConfig, ChartPoint, UpdateCheckResult } from '../api'
+import { UpdateBanner } from '../components/UpdateBanner'
 import {
   RotateCcw,
   Power,
@@ -42,6 +43,8 @@ interface OverviewPageProps {
   onOpenCloudImport?: (mode: 'vault' | 'catalog') => void
   cloudRefreshNonce?: number
   onStatusChange?: (paused: boolean) => void
+  updateInfo?: UpdateCheckResult | null
+  onOpenAbout?: () => void
 }
 
 const formatTimeOnly = (raw?: string) => {
@@ -66,6 +69,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onOpenCloudImport,
   cloudRefreshNonce,
   onStatusChange,
+  updateInfo,
+  onOpenAbout,
 }) => {
   const { t, i18n } = useTranslation()
   const [stats, setStats] = useState<StatsData | null>(null)
@@ -603,6 +608,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           </button>
         </div>
       )}
+
+      {!showSetup && updateInfo && onOpenAbout && <UpdateBanner info={updateInfo} onView={onOpenAbout} />}
 
       {showSetup ? (
         <OverviewSetup config={config} activity={stats.setup_activity} agents={agentList} paused={isPaused}

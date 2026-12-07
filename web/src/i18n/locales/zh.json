@@ -23,6 +23,12 @@
     "unknown": "暂时无法读取接入状态。",
     "retry": "重新读取"
   },
+  "update_banner": {
+    "title": "Lapwing {{version}} 可用",
+    "desc": "你正在使用 {{current}}",
+    "action": "查看更新",
+    "dismiss": "关闭"
+  },
   "common": {
     "online": "在线",
     "offline": "离线",
