@@ -558,7 +558,12 @@ func UpsertImportedProviders(cur *config.Config, incoming []CloudProvider, uid s
 			QuotaSpec:   qSpec,
 			ModelQuotas: quotas,
 		})
-		if cp.Enabled != nil && *cp.Enabled {
+		// A provider the user explicitly imported is meant to be used, so
+		// a newly appended provider starts active. The catalog payload's
+		// enabled flag carries no per-user intent (FreeLLM stamps every
+		// curated entry enabled:false), so curated imports ignore it;
+		// vault imports keep honoring it, as it reflects real account state.
+		if source == config.SourceFreeLLMCurated || cp.Enabled == nil || *cp.Enabled {
 			next.ActiveProviders = append(next.ActiveProviders, name)
 		}
 		res.AddedCount++

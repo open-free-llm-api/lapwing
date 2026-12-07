@@ -84,6 +84,7 @@ export function SetupTour({ currentTab, onBackToOverview }: SetupTourProps) {
   const currentTabRef = useRef(currentTab)
   currentTabRef.current = currentTab
   const [stage, setStage] = useState<number | null>(null)
+  const [dashboardChosen, setDashboardChosen] = useState(false)
   const [catalogKeyMissing, setCatalogKeyMissing] = useState(false)
   const [rect, setRect] = useState<Rect | null>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
@@ -105,6 +106,13 @@ export function SetupTour({ currentTab, onBackToOverview }: SetupTourProps) {
       api.getAgents().catch(() => null),
     ])
     if (!s?.setup_activity || !c?.config || !ag?.agents) return
+    // "View the daily dashboard" on the guide card means "not now": the
+    // coach marks stand down too, until the user reopens the guide.
+    try {
+      setDashboardChosen(localStorage.getItem('overview.dashboard') === 'skipped')
+    } catch {
+      // ignore
+    }
     const config = c.config
     const providers = config.providers || []
     setCatalogKeyMissing(
@@ -181,7 +189,7 @@ export function SetupTour({ currentTab, onBackToOverview }: SetupTourProps) {
     catalogKeyMissing && !seen.has(KEY_TIP.id)
       ? KEY_TIP
       : (TIPS.find((tp) => tp.stage === stage) ?? null)
-  const tipActive = Boolean(tip && !dismissed && !seen.has(tip.id))
+  const tipActive = Boolean(tip && !dismissed && !dashboardChosen && !seen.has(tip.id))
   const stop = tip ? tip.stops[Math.min(stopIdx, tip.stops.length - 1)] : null
   const isLastStop = tip ? stopIdx >= tip.stops.length - 1 : true
 

@@ -36,7 +36,7 @@
     "hint_agent": "Choose a CLI on the Agents page and connect it in gateway mode.",
     "hint_agent_detected": "Lapwing detected {{agent}}. Open Agents and connect it in gateway mode.",
     "hint_request": "Chat with the model in the Playground. A reply means the whole chain works — the gateway is live.",
-    "hint_key": "This provider came from the free catalog — the address and models are set, only your API key is missing. Open the editor, save the key, then come back to verify.",
+    "hint_key": "{{provider}} came from the free catalog — the address and models are set, only your API key is missing. Open the editor, save the key, then come back to verify.",
     "action_key": "Enter the API key",
     "nudge_title": "The gateway is live",
     "nudge_body": "We detected {{agent}} on this machine — connect it and it will route through this gateway from now on.",

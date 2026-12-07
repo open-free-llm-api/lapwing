@@ -71,8 +71,8 @@ func TestUpsertResourcesPreservesUnrelatedProvidersAndKeys(t *testing.T) {
 	if len(next.Providers) != 3 || next.Providers[0].APIKey != "manual-key" || next.Providers[1].APIKey != "locally-added-key" || next.Providers[2].APIKey != "first-key" {
 		t.Fatal("partial import erased unrelated configuration")
 	}
-	if len(next.ActiveProviders) != 2 {
-		t.Fatal("catalog auto-activated")
+	if len(next.ActiveProviders) != 3 {
+		t.Fatal("explicit import must activate catalog and vault providers by default")
 	}
 	vault.APIKey = "rotated-key"
 	next, _ = UpsertImportedProviders(next, []CloudProvider{vault}, "a")
@@ -102,6 +102,35 @@ func TestUpsertResourcesPreservesUnrelatedProvidersAndKeys(t *testing.T) {
 	encoded, _ := json.Marshal(preview)
 	if strings.Contains(string(encoded), "model_count") {
 		t.Fatalf("expected omitted model_count not serialized as 0, got %s", string(encoded))
+	}
+}
+
+func TestUpsertExplicitlyDisabledProviderStaysInactive(t *testing.T) {
+	off := false
+	base := &config.Config{}
+	// Vault entries carry real account state: enabled:false is honored.
+	disabled := CloudProvider{CloudID: "vault:off", Name: "off", Source: config.SourceFreeLLMVault, GatewayType: "openai_chat", BaseURL: "https://example.com/v1", APIKey: "k", ModelIDs: []string{"m"}, Enabled: &off}
+	next, _ := UpsertImportedProviders(base, []CloudProvider{disabled}, "a")
+	if len(next.Providers) != 1 {
+		t.Fatal("disabled provider should still be imported")
+	}
+	for _, name := range next.ActiveProviders {
+		if name == "off" {
+			t.Fatal("explicitly disabled vault provider must not be activated")
+		}
+	}
+	// Curated entries are public catalog metadata: FreeLLM stamps them
+	// enabled:false, which must not leave a fresh claim inactive.
+	stamped := CloudProvider{CloudID: "curated:stamped", Name: "stamped", Source: config.SourceFreeLLMCurated, GatewayType: "openai_chat", BaseURL: "https://example.com/v1", ModelIDs: []string{"m"}, Enabled: &off}
+	next, _ = UpsertImportedProviders(base, []CloudProvider{stamped}, "a")
+	found := false
+	for _, name := range next.ActiveProviders {
+		if name == "stamped" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("curated provider stamped enabled:false must still be activated on import")
 	}
 }
 
@@ -333,7 +362,9 @@ func TestUpsertModelLevelMergeDeprecationRecoveryAndManualIsolation(t *testing.T
 	if st, ok := retired.ModelStatus["old-retired-model"]; !ok || st.Available || !strings.HasPrefix(st.Error, CloudDeprecatedErrorPrefix) {
 		t.Fatalf("expected old-retired-model disabled, got ok=%v st=%+v", ok, st)
 	}
-	wantActive := []string{"MyManualGroq", "MyDeepLinkImport", "Groq"}
+	// RetiredCloud is removed; the brand-new Cerebras import is activated
+	// by default (explicit imports are meant to be used).
+	wantActive := []string{"MyManualGroq", "MyDeepLinkImport", "Groq", "Cerebras"}
 	if !reflect.DeepEqual(next.ActiveProviders, wantActive) {
 		t.Fatalf("expected RetiredCloud removed from ActiveProviders, got %v want %v", next.ActiveProviders, wantActive)
 	}

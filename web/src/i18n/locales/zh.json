@@ -36,7 +36,7 @@
     "hint_agent": "在 Agent 页面选择一个 CLI，使用本地网关模式接入。",
     "hint_agent_detected": "已检测到 {{agent}}。前往 Agent 页面，选择本地网关模式接入。",
     "hint_request": "去测试台和模型聊一句。收到回复就说明整条链路通了，网关已经接通。",
-    "hint_key": "这个渠道来自免费目录，地址和模型都配好了，只差填上你自己的 API Key。打开编辑填好保存，再回来验证。",
+    "hint_key": "{{provider}} 来自免费目录，地址和模型都配好了，只差填上你自己的 API Key。打开编辑填好保存，再回来验证。",
     "action_key": "填写 API Key",
     "nudge_title": "网关已经通了",
     "nudge_body": "检测到你装了 {{agent}}，把它接进来，以后它就走这个网关。",

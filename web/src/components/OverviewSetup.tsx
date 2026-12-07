@@ -29,7 +29,11 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
   const steps = ['channel', 'model', 'request', 'agent']
   const keylessCurated = active.find(p => p.source === 'freellm_curated' && !p.api_key?.trim())
   const doneRequest = activity.playground_succeeded || activity.client_succeeded
-  const needsKey = !verified && !activity.playground_succeeded && !!keylessCurated
+  // The key step only blocks when nothing can be verified yet: as soon as
+  // one active provider is testable, verification proceeds with it and the
+  // remaining keyless imports can be keyed later from the Providers page.
+  const hasTestable = active.some(p => !(p.source === 'freellm_curated' && !p.api_key?.trim()))
+  const needsKey = !verified && !activity.playground_succeeded && !!keylessCurated && !hasTestable
   let current = 0
   if (provider) {
     current = 1
@@ -71,7 +75,7 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
       </ol>
       <div className="rounded-xl bg-violet-50/60 p-4 sm:p-5">
         <p className="mb-4 text-sm leading-6 text-label-slate-700">
-          {t(`setup.hint_${action}${action === 'agent' && agent ? '_detected' : ''}`, { agent, provider: provider?.label || provider?.name })}
+          {t(`setup.hint_${action}${action === 'agent' && agent ? '_detected' : ''}`, { agent, provider: action === 'key' ? (keylessCurated?.label || keylessCurated?.name) : (provider?.label || provider?.name) })}
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={act} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">

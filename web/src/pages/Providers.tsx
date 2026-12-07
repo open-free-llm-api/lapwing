@@ -2968,6 +2968,25 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <label
+                  className="relative inline-flex items-center cursor-pointer shrink-0"
+                  title={
+                    selectedProvider.hasCredentials === false
+                      ? t('providers.toast_need_api_key_before_enable')
+                      : selectedProvider.enabled !== false
+                        ? t('providers.tip_disable_account')
+                        : t('providers.tip_enable_account')
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedProvider.enabled !== false}
+                    disabled={isSaving}
+                    onChange={(e) => handleToggleProviderEnabled(selectedProvider.id, e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500"></div>
+                </label>
                 <button
                   onClick={() => handleOpenEdit(selectedProvider.id)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-medium text-label-slate-700 hover:bg-slate-50 transition-all shadow-xs cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
