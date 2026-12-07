@@ -2281,7 +2281,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     )}
                   </div>
                   {(localUpdateInfo.status === 'update_available' || showRecentUpdates) && localUpdateInfo.release_notes && (
-                    <div className="bg-white/70 border border-slate-200/70 rounded-xl px-3 py-2 max-h-40 overflow-y-auto">
+                    <div className="notes-scroll bg-white/70 border border-slate-200/70 rounded-xl px-3 py-2 max-h-96 overflow-y-auto">
                       <MarkdownNotes source={localUpdateInfo.release_notes} />
                     </div>
                   )}
