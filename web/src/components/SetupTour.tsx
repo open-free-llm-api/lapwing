@@ -4,15 +4,50 @@ import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 
 // First-run coach marks: while the setup guide is incomplete, walk the user
-// to the exact control each step needs, on the page where it lives. One tip
+// to the exact control each step needs, on the page where it lives. Step 1
+// is a field-by-field walk through the add-provider form (the guide points
+// and explains; the user fills everything in themselves). One tip sequence
 // per step, shown once, dismissible forever. The stage derivation mirrors
 // OverviewSetup so the tour and the guide card never disagree.
-const TIPS = [
-  { stage: 0, target: 'add-provider-confirm', bodyKey: 'tour.tip_add' },
-  { stage: 1, target: 'provider-test', bodyKey: 'tour.tip_test' },
-  { stage: 2, target: 'agent-connect', bodyKey: 'tour.tip_agent' },
-  { stage: 3, target: 'logs-hint', bodyKey: 'tour.tip_request' },
-] as const
+interface TourStop {
+  target: string
+  bodyKey: string
+}
+
+interface TourTip {
+  stage: number
+  id: string
+  stops: TourStop[]
+}
+
+const TIPS: TourTip[] = [
+  {
+    stage: 0,
+    id: 'add-provider',
+    stops: [
+      { target: 'form-presets', bodyKey: 'tour.form_presets' },
+      { target: 'form-name', bodyKey: 'tour.form_name' },
+      { target: 'form-type', bodyKey: 'tour.form_type' },
+      { target: 'form-base-url', bodyKey: 'tour.form_base_url' },
+      { target: 'form-auth', bodyKey: 'tour.form_api_key' },
+      { target: 'form-fetch-models', bodyKey: 'tour.form_fetch' },
+      { target: 'form-models', bodyKey: 'tour.form_models' },
+      { target: 'add-provider-confirm', bodyKey: 'tour.form_confirm' },
+    ],
+  },
+  { stage: 1, id: 'provider-test', stops: [{ target: 'provider-test', bodyKey: 'tour.tip_test' }] },
+  { stage: 2, id: 'agent-connect', stops: [{ target: 'agent-connect', bodyKey: 'tour.tip_agent' }] },
+  { stage: 3, id: 'logs-hint', stops: [{ target: 'logs-hint', bodyKey: 'tour.tip_request' }] },
+]
+
+// One-click catalog imports arrive fully configured except for the API
+// key: when such a provider is still keyless, the only lesson that
+// matters is the key field, wherever it shows up.
+const KEY_TIP: TourTip = {
+  stage: 0,
+  id: 'catalog-key',
+  stops: [{ target: 'form-auth', bodyKey: 'tour.catalog_key' }],
+}
 
 const DISMISSED_KEY = 'lapwing.tour.dismissed'
 const SEEN_KEY = 'lapwing.tour.seen'
@@ -36,8 +71,10 @@ interface Rect {
 export function SetupTour() {
   const { t } = useTranslation()
   const [stage, setStage] = useState<number | null>(null)
+  const [catalogKeyMissing, setCatalogKeyMissing] = useState(false)
   const [rect, setRect] = useState<Rect | null>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
+  const [stopIdx, setStopIdx] = useState(0)
   const [dismissed, setDismissed] = useState(() => {
     try {
       return localStorage.getItem(DISMISSED_KEY) === '1'
@@ -46,8 +83,7 @@ export function SetupTour() {
     }
   })
   const [seen, setSeen] = useState<Set<string>>(readSeen)
-  const stageRef = useRef<number | null>(null)
-  stageRef.current = stage
+  const scrolledForRef = useRef<string>('')
 
   const pollStage = useCallback(async () => {
     const [s, c, ag] = await Promise.all([
@@ -62,6 +98,9 @@ export function SetupTour() {
     }
     const config = c.config
     const providers = config.providers || []
+    setCatalogKeyMissing(
+      providers.some((p) => p.source === 'freellm_curated' && !p.api_key?.trim()),
+    )
     const active = providers.filter(
       (p) => config.active_providers == null || config.active_providers.includes(p.name),
     )
@@ -87,21 +126,44 @@ export function SetupTour() {
     return () => window.clearInterval(id)
   }, [dismissed, pollStage])
 
-  const tip = TIPS.find((tp) => tp.stage === stage) ?? null
-  const tipActive = Boolean(tip && !dismissed && !seen.has(tip.target))
+  const tip =
+    catalogKeyMissing && !seen.has(KEY_TIP.id)
+      ? KEY_TIP
+      : (TIPS.find((tp) => tp.stage === stage) ?? null)
+  const tipActive = Boolean(tip && !dismissed && !seen.has(tip.id))
+  const stop = tip ? tip.stops[Math.min(stopIdx, tip.stops.length - 1)] : null
+  const isLastStop = tip ? stopIdx >= tip.stops.length - 1 : true
 
-  // Track the target element while a tip is active: it may appear after
-  // navigation or a drawer animation, and it moves on scroll/resize.
+  // A new tip sequence restarts from its first stop.
   useEffect(() => {
-    if (!tipActive || !tip) {
+    setStopIdx(0)
+    scrolledForRef.current = ''
+  }, [tip?.id])
+
+  // Track the current stop's target element: it may appear after navigation
+  // or a drawer animation, and it moves on scroll/resize.
+  useEffect(() => {
+    if (!tipActive || !stop) {
       setRect(null)
       return
     }
     const update = () => {
-      const el = document.querySelector<HTMLElement>(`[data-tour="${tip.target}"]`)
+      // Several elements may carry the same anchor (e.g. the API-key input
+      // and the credentials textarea); use the first one actually rendered.
+      const el = [...document.querySelectorAll<HTMLElement>(`[data-tour="${stop.target}"]`)].find(
+        (candidate) => {
+          const r = candidate.getBoundingClientRect()
+          return r.width > 0 && r.height > 0
+        },
+      )
       if (!el) {
         setRect(null)
         return
+      }
+      const scrollKey = `${tip?.id}:${stop.target}`
+      if (scrolledForRef.current !== scrollKey) {
+        scrolledForRef.current = scrollKey
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' })
       }
       const r = el.getBoundingClientRect()
       if (r.width === 0 || r.height === 0) {
@@ -127,14 +189,14 @@ export function SetupTour() {
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }
-  }, [tipActive, tip])
+  }, [tipActive, stop, tip?.id])
 
-  if (!tipActive || !tip || !rect) return null
+  if (!tipActive || !tip || !stop || !rect) return null
 
   const markSeen = () => {
     setSeen((prev) => {
       const next = new Set(prev)
-      next.add(tip.target)
+      next.add(tip.id)
       try {
         localStorage.setItem(SEEN_KEY, JSON.stringify([...next]))
       } catch {
@@ -154,7 +216,7 @@ export function SetupTour() {
   }
 
   const pad = 6
-  const popBelow = rect.top + rect.height + 180 < window.innerHeight
+  const popBelow = rect.top + rect.height + 190 < window.innerHeight
   const popTop = popBelow ? rect.top + rect.height + pad + 8 : undefined
   const popBottom = popBelow ? undefined : window.innerHeight - rect.top + pad + 8
   const popLeft = Math.max(12, Math.min(rect.left, window.innerWidth - 332))
@@ -177,8 +239,14 @@ export function SetupTour() {
       >
         <p className="text-[11px] font-semibold tracking-wide text-label-violet-600 mb-1">
           {t('tour.step_of', { current: tip.stage + 1, total: TIPS.length })}
+          {tip.stops.length > 1 && (
+            <span className="text-label-slate-400">
+              {' · '}
+              {stopIdx + 1}/{tip.stops.length}
+            </span>
+          )}
         </p>
-        <p className="text-sm leading-6 text-label-slate-700">{t(tip.bodyKey)}</p>
+        <p className="text-sm leading-6 text-label-slate-700">{t(stop.bodyKey)}</p>
         <div className="mt-3 flex items-center justify-between">
           <button
             type="button"
@@ -189,10 +257,10 @@ export function SetupTour() {
           </button>
           <button
             type="button"
-            onClick={markSeen}
+            onClick={() => (isLastStop ? markSeen() : setStopIdx((i) => i + 1))}
             className="cursor-pointer rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-700"
           >
-            {t('tour.got_it')}
+            {isLastStop ? t('tour.got_it') : t('tour.next')}
           </button>
         </div>
       </div>

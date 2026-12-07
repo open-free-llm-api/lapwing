@@ -1,7 +1,16 @@
 {
   "tour": {
     "step_of": "Step {{current}} of {{total}}",
-    "tip_add": "Fill in the address and API key, then click “Confirm & Enable” to save this provider.",
+    "next": "Next",
+    "form_presets": "Start here: pick the service you use and its address and models fill in automatically. Not listed? Choose “Custom”.",
+    "form_name": "Give this provider a name — anything you will recognize. Letters and numbers only.",
+    "form_type": "The protocol decides how Lapwing talks to the provider. Presets set it for you; for a custom provider, pick what their docs say.",
+    "form_base_url": "The provider's API address (base_url). A preset fills this in; for a custom provider, paste the address they gave you.",
+    "form_api_key": "Authentication: most providers take an API key; GCP-style providers take service-account credentials instead. No key yet? Use the “Get API Key” link on the right first.",
+    "form_fetch": "Address and key in? Click “Fetch Now” to pull this provider's model list automatically — no typing each model by hand. If the fetch fails, add them manually in the next step.",
+    "form_models": "Make sure the models you want are in this list. Type a model name and press Enter to add one.",
+    "form_confirm": "All filled in? Click “Confirm & Enable” to save. We will test the connection right after.",
+    "catalog_key": "Catalog providers arrive fully configured — address and models are already set. The only thing missing is this provider's API key. Don't have one yet? Use the “Get API Key” link on the right.",
     "tip_test": "Click “Test Connection” to verify this provider and its models actually respond. Once it passes, this step is done.",
     "tip_agent": "Click “Connect” to link the agent you use most. Its requests will then run through Lapwing.",
     "tip_request": "Send any message in your agent — the request will show up here. Head back to Overview and setup is complete.",

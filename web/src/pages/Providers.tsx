@@ -3618,7 +3618,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-label-violet-500" />
                   <span>{t('providers.modal_preset_label')}</span>
                 </div>
-                <div className="flex flex-wrap gap-1.5 pb-2">
+                <div className="flex flex-wrap gap-1.5 pb-2" data-tour="form-presets">
                   {[
                     { id: 'deepseek', label: 'DeepSeek' },
                     { id: 'anthropic', label: 'Anthropic' },
@@ -3669,6 +3669,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   </label>
                   <input
                     type="text"
+                    data-tour="form-name"
                     disabled={modalMode === 'edit'}
                     placeholder={t('providers.modal_id_multi_placeholder')}
                     value={formName}
@@ -3700,7 +3701,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 </div>
               </div>
 
-              <div>
+              <div data-tour="form-type">
                 <label className="block font-semibold text-label-slate-700 mb-1.5">{t('providers.modal_type_label')}</label>
                 <CustomSelect
                   value={formType}
@@ -3888,6 +3889,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   </div>
                   <textarea
                     id="provider-credentials-json"
+                    data-tour="form-auth"
                     rows={5}
                     readOnly={isMaskedSecretValue(formCredentialsJSON)}
                     value={isMaskedSecretValue(formCredentialsJSON) ? '••••••••' : formCredentialsJSON}
@@ -3916,6 +3918,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                     </label>
                     <input
                       type="text"
+                      data-tour="form-base-url"
                       placeholder="https://api.deepseek.com/v1"
                       value={formBaseURL}
                       onChange={(e) => setFormBaseURL(e.target.value)}
@@ -3962,6 +3965,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                     <div className="relative">
                       <input
                         type={showKey ? 'text' : 'password'}
+                        data-tour="form-auth"
                         placeholder="sk-..."
                         value={formApiKey}
                         onChange={(e) => setFormApiKey(e.target.value)}
@@ -4053,6 +4057,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
 
                     <button
                       type="button"
+                      data-tour="form-fetch-models"
                       onClick={handleFetchModels}
                       disabled={isFetchingModels}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-label-violet-700 border border-violet-200/80 text-[11px] font-medium transition-all shadow-2xs cursor-pointer active:scale-95 disabled:opacity-50"
@@ -4122,6 +4127,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                       <div className="inline-flex items-center gap-1">
                         <input
                           type="text"
+                          data-tour="form-models"
                           placeholder={t('providers.modal_add_model_placeholder')}
                           value={newModelInput}
                           onChange={(e) => setNewModelInput(e.target.value)}
