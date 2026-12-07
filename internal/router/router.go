@@ -324,6 +324,30 @@ func isModelDisabledOnProvider(prov config.ProviderConfig, candidates ...string)
 	return false
 }
 
+// isModelVerifiedAvailableOnProvider reports whether a model has an explicit
+// health probe status with Available == true. Untested models (absent from
+// ModelStatus) return false and are never admitted into the smart auto pool.
+func isModelVerifiedAvailableOnProvider(prov config.ProviderConfig, candidates ...string) bool {
+	if prov.ModelStatus == nil {
+		return false
+	}
+	for _, m := range candidates {
+		if m == "" {
+			continue
+		}
+		if st, ok := prov.ModelStatus[m]; ok {
+			return st.Available
+		}
+		norm := adapter.NormalizeModel(m)
+		if norm != m {
+			if st, ok := prov.ModelStatus[norm]; ok {
+				return st.Available
+			}
+		}
+	}
+	return false
+}
+
 func providerExplicitlyOrImplicitlySupports(prov config.ProviderConfig, targetModel, cleanModel string) (bool, string) {
 	for _, m := range prov.Models {
 		if m == targetModel || adapter.NormalizeModel(m) == cleanModel {
@@ -357,6 +381,16 @@ func effectiveActiveNames(cfg *config.Config) []string {
 	return out
 }
 
+// providerMissingRequiredCredentials reports whether a cloud-curated provider
+// lacks credentials. (Config boot, POST /api/config, backup import, and cloud
+// sync all enforce HasRequiredCredentials() on ActiveProviders for every
+// provider type; this check provides additional defense-in-depth in routing.)
+func providerMissingRequiredCredentials(p config.ProviderConfig) bool {
+	return p.EffectiveSource() == config.SourceFreeLLMCurated &&
+		strings.TrimSpace(p.APIKey) == "" &&
+		strings.TrimSpace(p.CredentialsJSON) == ""
+}
+
 func (r *Router) findCandidatesForModel(cfg *config.Config, targetModel, cleanModel string, includeDisabled bool) []config.ProviderConfig {
 	providerByName := make(map[string]config.ProviderConfig)
 	for _, p := range cfg.Providers {
@@ -369,7 +403,7 @@ func (r *Router) findCandidatesForModel(cfg *config.Config, targetModel, cleanMo
 	activeNames := effectiveActiveNames(cfg)
 	for _, name := range activeNames {
 		prov, exists := providerByName[name]
-		if !exists {
+		if !exists || providerMissingRequiredCredentials(prov) {
 			continue
 		}
 
@@ -389,6 +423,34 @@ func (r *Router) ResolveRouteWithAffinity(targetModel string) ([]config.Provider
 	return r.ResolveRoute(targetModel, false)
 }
 
+func (r *Router) selectAutoPoolCandidates(cfg *config.Config, activeNames []string, providerByName map[string]config.ProviderConfig, preferredTarget string) ([]config.ProviderConfig, string) {
+	pooled := r.rankPoolChoices(cfg, activeNames, providerByName, preferredTarget)
+	if len(pooled) == 0 {
+		return nil, ""
+	}
+	primaryModel := pooled[0].Model
+	cands := r.findCandidatesForModel(cfg, primaryModel, adapter.NormalizeModel(primaryModel), false)
+	ordered := make([]config.ProviderConfig, 0, len(pooled))
+	seen := make(map[string]bool)
+	for _, pc := range pooled {
+		if pc.Model == primaryModel && !seen[pc.Provider.Name] {
+			seen[pc.Provider.Name] = true
+			ordered = append(ordered, pc.Provider)
+		}
+	}
+	for _, c := range cands {
+		if !seen[c.Name] {
+			seen[c.Name] = true
+			ordered = append(ordered, c)
+		}
+	}
+	if len(ordered) == 0 {
+		return nil, ""
+	}
+	ordered = r.deprioritizeCooledDown(ordered, primaryModel)
+	return ordered, primaryModel
+}
+
 func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool, affinityKey string) ([]config.ProviderConfig, string, error) {
 	cfg := r.getConfig()
 	activeNames := effectiveActiveNames(cfg)
@@ -398,9 +460,9 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 	}
 
 	if strings.EqualFold(targetModel, "auto") {
-		autoTarget := cfg.DefaultModel
-		if autoTarget == "" || strings.EqualFold(autoTarget, "auto") {
-			autoTarget = "gemini-3.8-flash"
+		autoTarget := strings.TrimSpace(cfg.DefaultModel)
+		if strings.EqualFold(autoTarget, "auto") {
+			autoTarget = ""
 		}
 
 		if cfg.AffinityPolicy == "" || strings.EqualFold(cfg.AffinityPolicy, "sticky") {
@@ -414,15 +476,15 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 					}
 				}
 				if isActive {
-					if p, exists := providerByName[rec.ProviderName]; exists {
+					if p, exists := providerByName[rec.ProviderName]; exists && !providerMissingRequiredCredentials(p) {
 						cleanRec := adapter.NormalizeModel(rec.ModelName)
 						supports, matchedM := providerExplicitlyOrImplicitlySupports(p, rec.ModelName, cleanRec)
-						if supports && !isModelDisabledOnProvider(p, matchedM, rec.ModelName, cleanRec) && r.pool.cooldownRemaining(p.Name, rec.ModelName, time.Now()) == 0 {
+						if supports && isChatCapableModelName(matchedM) && isModelVerifiedAvailableOnProvider(p, matchedM, rec.ModelName, cleanRec) && r.pool.cooldownRemaining(p.Name, rec.ModelName, time.Now()) == 0 {
 							log.Printf("[Router] auto affinity hit provider=%s model=%s", rec.ProviderName, rec.ModelName)
 							allCands := r.findCandidatesForModel(cfg, rec.ModelName, cleanRec, false)
 							ordered := []config.ProviderConfig{p}
 							for _, c := range allCands {
-								if c.Name != p.Name {
+								if c.Name != p.Name && isModelVerifiedAvailableOnProvider(c, rec.ModelName, cleanRec) {
 									ordered = append(ordered, c)
 								}
 							}
@@ -435,41 +497,12 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 		}
 
 		// Rank active providers and models by quota headroom, in-flight load, cooldown, and latency.
-		pooled := r.rankPoolChoices(cfg, activeNames, providerByName, autoTarget)
-		if len(pooled) > 0 {
-			primaryModel := pooled[0].Model
-			cands := r.findCandidatesForModel(cfg, primaryModel, adapter.NormalizeModel(primaryModel), false)
-			ordered := make([]config.ProviderConfig, 0, len(pooled))
-			seen := make(map[string]bool)
-			for _, pc := range pooled {
-				if pc.Model == primaryModel && !seen[pc.Provider.Name] {
-					seen[pc.Provider.Name] = true
-					ordered = append(ordered, pc.Provider)
-				}
-			}
-			for _, c := range cands {
-				if !seen[c.Name] {
-					seen[c.Name] = true
-					ordered = append(ordered, c)
-				}
-			}
-			if len(ordered) > 0 {
-				ordered = r.deprioritizeCooledDown(ordered, primaryModel)
-				log.Printf("[Router] auto pool selected model=%s primary_provider=%s", primaryModel, ordered[0].Name)
-				return ordered, primaryModel, nil
-			}
+		if ordered, primaryModel := r.selectAutoPoolCandidates(cfg, activeNames, providerByName, autoTarget); len(ordered) > 0 {
+			log.Printf("[Router] auto pool selected model=%s primary_provider=%s", primaryModel, ordered[0].Name)
+			return ordered, primaryModel, nil
 		}
 
-		if !noFallback {
-			for _, name := range activeNames {
-				if p, ok := providerByName[name]; ok {
-					if fbM, okM := r.getCheapFallbackAvailableModel(cfg, p); okM {
-						return []config.ProviderConfig{p}, fbM, nil
-					}
-				}
-			}
-		}
-		return nil, autoTarget, fmt.Errorf("no enabled model available across active providers %v for auto routing", activeNames)
+		return nil, autoTarget, fmt.Errorf("no verified available model across active providers %v for auto routing; test models in Providers first", activeNames)
 	}
 
 	cleanModel := adapter.NormalizeModel(targetModel)
@@ -486,7 +519,7 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 
 	cheapFallback := cfg.EffectiveFallbackModel()
 
-	if targetModel != cheapFallback && cleanModel != adapter.NormalizeModel(cheapFallback) {
+	if cheapFallback != "" && targetModel != cheapFallback && cleanModel != adapter.NormalizeModel(cheapFallback) {
 		fbCandidates := r.findCandidatesForModel(cfg, cheapFallback, adapter.NormalizeModel(cheapFallback), false)
 		if len(fbCandidates) > 0 {
 			fbCandidates = r.applyPolicyToCandidates(cfg, fbCandidates, cheapFallback, affinityKey)
@@ -495,8 +528,15 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 		}
 	}
 
+	// Delegate unknown-model fallback to the live auto pool across active providers
+	// rather than assuming a hardcoded vendor model exists.
+	if ordered, poolModel := r.selectAutoPoolCandidates(cfg, activeNames, providerByName, cheapFallback); len(ordered) > 0 {
+		log.Printf("[Router] unknown model=%s, falling back via auto pool to provider=%s model=%s", targetModel, ordered[0].Name, poolModel)
+		return ordered, poolModel, nil
+	}
+
 	for _, name := range activeNames {
-		if firstProv, ok := providerByName[name]; ok {
+		if firstProv, ok := providerByName[name]; ok && !providerMissingRequiredCredentials(firstProv) {
 			if fallbackModel, okM := r.getCheapFallbackAvailableModel(cfg, firstProv); okM {
 				log.Printf("[Router] unknown model=%s, falling back to provider=%s model=%s", targetModel, firstProv.Name, fallbackModel)
 				return []config.ProviderConfig{firstProv}, fallbackModel, nil
@@ -542,7 +582,7 @@ func isNonRetryableClientError(err error) bool {
 		strings.Contains(msg, "token count exceeds")
 }
 
-func (r *Router) getInProviderFallbackModel(cand config.ProviderConfig, currentModel string) string {
+func (r *Router) getInProviderFallbackModel(cand config.ProviderConfig, currentModel string, verifiedOnly bool) string {
 	cleanCurrent := adapter.NormalizeModel(currentModel)
 	var flashCandidate string
 	var hydrogenCandidate string
@@ -553,7 +593,11 @@ func (r *Router) getInProviderFallbackModel(cand config.ProviderConfig, currentM
 		if cleanM == cleanCurrent {
 			continue
 		}
-		if cand.ModelStatus != nil {
+		if verifiedOnly {
+			if !isChatCapableModelName(m) || !isModelVerifiedAvailableOnProvider(cand, m, cleanM) {
+				continue
+			}
+		} else if cand.ModelStatus != nil {
 			if st, ok := cand.ModelStatus[m]; ok && !st.Available {
 				continue
 			}
@@ -589,15 +633,12 @@ func (r *Router) getInProviderFallbackModel(cand config.ProviderConfig, currentM
 
 // getCheapFallbackAvailableModel returns the lightest enabled model on cand, or ("", false) if all are disabled.
 func (r *Router) getCheapFallbackAvailableModel(cfg *config.Config, cand config.ProviderConfig) (string, bool) {
-	defaultTarget := ""
+	preferredTarget := ""
 	if cfg != nil {
-		defaultTarget = cfg.DefaultModel
+		preferredTarget = cfg.EffectiveFallbackModel()
 	}
-	defProv, defModel := splitExplicitProviderModel(cfg, defaultTarget)
-	if defModel == "" || strings.EqualFold(defModel, "auto") {
-		defModel = "gemini-3.8-flash"
-	}
-	if defProv == "" || cand.Name == defProv {
+	defProv, defModel := splitExplicitProviderModel(cfg, preferredTarget)
+	if defModel != "" && (defProv == "" || cand.Name == defProv) {
 		for _, m := range cand.Models {
 			if (m == defModel || adapter.NormalizeModel(m) == adapter.NormalizeModel(defModel)) && !isModelDisabledOnProvider(cand, m, defModel) {
 				return m, true
@@ -619,8 +660,8 @@ func (r *Router) getCheapFallbackAvailableModel(cfg *config.Config, cand config.
 			return m, true
 		}
 	}
-	if len(cand.Models) == 0 && !isModelDisabledOnProvider(cand, defaultTarget) {
-		return defaultTarget, true
+	if len(cand.Models) == 0 && preferredTarget != "" && !isModelDisabledOnProvider(cand, preferredTarget) {
+		return preferredTarget, true
 	}
 	return "", false
 }
@@ -629,14 +670,15 @@ func (r *Router) getCheapFallbackModel(cfg *config.Config, cand config.ProviderC
 	if m, ok := r.getCheapFallbackAvailableModel(cfg, cand); ok {
 		return m
 	}
-	defaultTarget := ""
 	if cfg != nil {
-		defaultTarget = cfg.DefaultModel
+		if preferred := cfg.EffectiveFallbackModel(); preferred != "" {
+			return preferred
+		}
 	}
-	if defaultTarget == "" || strings.EqualFold(defaultTarget, "auto") {
-		defaultTarget = "gemini-3.8-flash"
+	if len(cand.Models) > 0 {
+		return cand.Models[0]
 	}
-	return defaultTarget
+	return ""
 }
 
 func isEmptyModelResult(res *model.ModelResult) bool {
@@ -671,7 +713,40 @@ func (r *Router) mapToSupportedModel(cfg *config.Config, cand config.ProviderCon
 	return r.getCheapFallbackModel(cfg, cand)
 }
 
-func (r *Router) getFallbackCandidates(cfg *config.Config, tried map[string]bool) []config.ProviderConfig {
+// getVerifiedFallbackAvailableModel returns the preferred verified chat model on cand,
+// or ("", false) if cand has no verified available chat models.
+func (r *Router) getVerifiedFallbackAvailableModel(cfg *config.Config, cand config.ProviderConfig) (string, bool) {
+	preferredTarget := ""
+	if cfg != nil {
+		preferredTarget = cfg.EffectiveFallbackModel()
+	}
+	defProv, defModel := splitExplicitProviderModel(cfg, preferredTarget)
+	if defModel != "" && (defProv == "" || cand.Name == defProv) {
+		for _, m := range cand.Models {
+			if (m == defModel || adapter.NormalizeModel(m) == adapter.NormalizeModel(defModel)) && isChatCapableModelName(m) && isModelVerifiedAvailableOnProvider(cand, m, defModel) {
+				return m, true
+			}
+		}
+	}
+	for _, m := range cand.Models {
+		if !isChatCapableModelName(m) || !isModelVerifiedAvailableOnProvider(cand, m) {
+			continue
+		}
+		lower := strings.ToLower(m)
+		if strings.Contains(lower, "flash") || strings.Contains(lower, "free") || strings.Contains(lower, "mini") {
+			return m, true
+		}
+	}
+	for i := len(cand.Models) - 1; i >= 0; i-- {
+		m := cand.Models[i]
+		if isChatCapableModelName(m) && isModelVerifiedAvailableOnProvider(cand, m) {
+			return m, true
+		}
+	}
+	return "", false
+}
+
+func (r *Router) getFallbackCandidates(cfg *config.Config, tried map[string]bool, verifiedOnly bool) []config.ProviderConfig {
 	var remaining []config.ProviderConfig
 	for _, provName := range effectiveActiveNames(cfg) {
 		if tried[provName] {
@@ -679,7 +754,14 @@ func (r *Router) getFallbackCandidates(cfg *config.Config, tried map[string]bool
 		}
 		for _, p := range cfg.Providers {
 			if p.Name == provName {
-				if _, ok := r.getCheapFallbackAvailableModel(cfg, p); ok {
+				if providerMissingRequiredCredentials(p) {
+					break
+				}
+				if verifiedOnly {
+					if _, ok := r.getVerifiedFallbackAvailableModel(cfg, p); ok {
+						remaining = append(remaining, p)
+					}
+				} else if _, ok := r.getCheapFallbackAvailableModel(cfg, p); ok {
 					remaining = append(remaining, p)
 				}
 				break
@@ -955,7 +1037,8 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 		}
 
 		if !fromRoute && isQuotaExhausted(execErr) && cfg.IsAutoFallbackEnabled() && ctx.Err() == nil {
-			if altModel := r.getInProviderFallbackModel(cand, actualModel); altModel != "" {
+			verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
+			if altModel := r.getInProviderFallbackModel(cand, actualModel, verifiedOnly); altModel != "" {
 				log.Printf("[Router] rate limited (429) on provider=%s model=%s, retrying with model=%s", cand.Name, actualModel, altModel)
 				startTime2 := time.Now()
 				res2, execErr2 := adp.Execute(ctx, r.client, cand, altModel, req)
@@ -1010,12 +1093,22 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 	}
 
 	if !fromRoute && !req.NoFallback && cfg.IsAutoFallbackEnabled() && req.TargetProvider == "" && ctx.Err() == nil {
-		for _, cand := range r.getFallbackCandidates(cfg, tried) {
+		verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
+		for _, cand := range r.getFallbackCandidates(cfg, tried, verifiedOnly) {
 			if ctx.Err() != nil {
 				break
 			}
 			tried[cand.Name] = true
-			fallbackModel := r.getCheapFallbackModel(cfg, cand)
+			fallbackModel := ""
+			if verifiedOnly {
+				var ok bool
+				fallbackModel, ok = r.getVerifiedFallbackAvailableModel(cfg, cand)
+				if !ok {
+					continue
+				}
+			} else {
+				fallbackModel = r.getCheapFallbackModel(cfg, cand)
+			}
 			log.Printf("[Router] primary candidate failed (%v), failing over to provider=%s model=%s", lastErr, cand.Name, fallbackModel)
 			adp, exists := r.adapters[cand.Type]
 			if !exists {
@@ -1257,7 +1350,8 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 		lastErr = execErr
 
 		if !fromRoute && isQuotaExhausted(execErr) && cfg.IsAutoFallbackEnabled() && !emitted && ctx.Err() == nil {
-			if altModel := r.getInProviderFallbackModel(cand, actualModel); altModel != "" {
+			verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
+			if altModel := r.getInProviderFallbackModel(cand, actualModel, verifiedOnly); altModel != "" {
 				log.Printf("[Router] stream rate limited (429) on provider=%s model=%s, retrying with model=%s", cand.Name, actualModel, altModel)
 				startTime2 := time.Now()
 				var ttft2 time.Duration
@@ -1334,9 +1428,19 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 	}
 
 	if !fromRoute && !req.NoFallback && cfg.IsAutoFallbackEnabled() && req.TargetProvider == "" && ctx.Err() == nil {
-		for _, cand := range r.getFallbackCandidates(cfg, tried) {
+		verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
+		for _, cand := range r.getFallbackCandidates(cfg, tried, verifiedOnly) {
 			tried[cand.Name] = true
-			fallbackModel := r.getCheapFallbackModel(cfg, cand)
+			fallbackModel := ""
+			if verifiedOnly {
+				var ok bool
+				fallbackModel, ok = r.getVerifiedFallbackAvailableModel(cfg, cand)
+				if !ok {
+					continue
+				}
+			} else {
+				fallbackModel = r.getCheapFallbackModel(cfg, cand)
+			}
 			log.Printf("[Router] primary stream candidate failed (%v), failing over to provider=%s model=%s", lastErr, cand.Name, fallbackModel)
 			adp, exists := r.adapters[cand.Type]
 			if !exists {

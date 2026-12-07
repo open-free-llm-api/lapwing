@@ -198,6 +198,9 @@ func (s *Server) handleAPIBackupImport(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(strings.TrimSpace(req.Mode), "replace") && env.IncludeSecrets {
 		newCfg.APIKey = payload.APIKey
 	}
+	// Never keep providers without required credentials enabled after restore
+	// (e.g. backups exported without secrets or legacy unconfigured presets).
+	newCfg.SanitizeActiveProviders()
 
 	if curCfg != nil {
 		_ = config.CreateConfigSnapshotBackup(curCfg.DBPath, curCfg)

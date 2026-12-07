@@ -41,6 +41,7 @@ interface RoutesPageProps {
   onConfigSaved?: () => Promise<void> | void
   onNotify?: (text: string, type?: 'success' | 'info' | 'error') => void
   onNavigateToPlayground?: (modelId: string) => void
+  onNavigateToProviders?: () => void
 }
 
 interface DraftTarget {
@@ -57,6 +58,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   onConfigSaved,
   onNotify,
   onNavigateToPlayground,
+  onNavigateToProviders,
 }) => {
   const { t } = useTranslation()
 
@@ -622,11 +624,23 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                       {item.targets.length > 0 ? (
                         <div className="space-y-1.5 pt-0.5">
                           {item.builtin && item.strategy === 'auto_pool' && (
-                            <div className="text-[11px] font-medium text-label-slate-400">
-                              {t('routes.auto_live_list_label', {
-                                providers: item.pool_providers || item.targets.length,
-                                models: item.pool_models || item.targets.length,
-                              })}
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-label-slate-400">
+                              <span>
+                                {t('routes.auto_live_list_label', {
+                                  providers: item.pool_providers || item.targets.length,
+                                  models: item.pool_models || item.targets.length,
+                                })}
+                              </span>
+                              {onNavigateToProviders && (
+                                <button
+                                  type="button"
+                                  onClick={onNavigateToProviders}
+                                  className="inline-flex items-center gap-0.5 text-label-violet-600 hover:text-label-violet-800 hover:underline font-semibold cursor-pointer"
+                                >
+                                  <span>{t('routes.btn_test_models_in_providers')}</span>
+                                  <ChevronRight className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           )}
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -697,9 +711,21 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                           </div>
                         </div>
                       ) : item.builtin ? (
-                        <p className="text-[11px] text-label-amber-700 pt-0.5">
-                          {t('routes.auto_pool_empty')}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <p className="text-[11px] text-label-amber-700">
+                            {t('routes.auto_pool_empty')}
+                          </p>
+                          {onNavigateToProviders && (
+                            <button
+                              type="button"
+                              onClick={onNavigateToProviders}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200/80 text-[11px] font-semibold text-label-amber-800 transition-colors cursor-pointer"
+                            >
+                              <span>{t('routes.btn_test_models_in_providers')}</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       ) : null}
                     </div>
 
@@ -1169,13 +1195,43 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                         ))}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-label-amber-700">{t('routes.auto_pool_empty')}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-[11px] text-label-amber-700">{t('routes.auto_pool_empty')}</p>
+                        {onNavigateToProviders && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerOpen(false)
+                              onNavigateToProviders()
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200/80 text-[11px] font-semibold text-label-amber-800 transition-colors cursor-pointer"
+                          >
+                            <span>{t('routes.btn_test_models_in_providers')}</span>
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </>
                 ) : (
-                  <p className="text-[11px] text-label-slate-600 leading-relaxed">
-                    {t('routes.auto_switch_to_pool_hint')}
-                  </p>
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-label-slate-600 leading-relaxed">
+                      {t('routes.auto_switch_to_pool_hint')}
+                    </p>
+                    {onNavigateToProviders && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrawerOpen(false)
+                          onNavigateToProviders()
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-label-violet-600 hover:text-label-violet-800 hover:underline cursor-pointer"
+                      >
+                        <span>{t('routes.btn_test_models_in_providers')}</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

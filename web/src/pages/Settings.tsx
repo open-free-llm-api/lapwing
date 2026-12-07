@@ -183,7 +183,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [totalLogs, setTotalLogs] = useState(0)
   const [cleaningLogs, setCleaningLogs] = useState(false)
 
-  const [launchAtLogin, setLaunchAtLogin] = useState(false)
+  const [launchAtLogin, setLaunchAtLogin] = useState(true)
   const [minimizeToTray, setMinimizeToTray] = useState(true)
   const [verboseLogging, setVerboseLogging] = useState(false)
   const [telemetryEnabled, setTelemetryEnabled] = useState(true)
@@ -227,9 +227,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         if (res.config.verbose_logging !== undefined) {
           setVerboseLogging(res.config.verbose_logging)
         }
-        if (res.config.launch_at_login !== undefined) {
-          setLaunchAtLogin(res.config.launch_at_login)
-        }
+        setLaunchAtLogin(res.config.launch_at_login ?? true)
         if (res.config.minimize_to_tray !== undefined) {
           setMinimizeToTray(res.config.minimize_to_tray)
         }
@@ -707,7 +705,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       allowLan !== Boolean(config.allow_lan) ||
       logRetentionDays !== (config.log_retention_days ?? 365) ||
       verboseLogging !== Boolean(config.verbose_logging) ||
-      launchAtLogin !== Boolean(config.launch_at_login) ||
+      launchAtLogin !== (config.launch_at_login ?? true) ||
       minimizeToTray !== (config.minimize_to_tray ?? true) ||
       telemetryEnabled !== (config.telemetry_enabled ?? true)
     )

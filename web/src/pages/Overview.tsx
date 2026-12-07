@@ -95,8 +95,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const hasLoadedRef = useRef(false)
   const latestLoad = useRef(0)
   const chooseDashboard = (value: string) => {
-    localStorage.setItem('overview.dashboard', value)
+    try {
+      localStorage.setItem('overview.dashboard', value)
+    } catch {
+      // ignore
+    }
     setSetupPreference(value)
+    window.dispatchEvent(new Event('lapwing:setup-pref-changed'))
   }
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [togglingAgents, setTogglingAgents] = useState<Record<string, boolean>>({})
@@ -437,14 +442,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const chartSummary = useMemo(() => {
     let totalCalls = 0
     let peakCalls = 0
-    let failedCalls = 0
     for (const p of chartPoints) {
       const calls = p.total_calls || (p as any).requests || 0
       totalCalls += calls
       if (calls > peakCalls) peakCalls = calls
-      failedCalls += p.failed_calls || 0
     }
-    return { totalCalls, peakCalls, failedCalls }
+    return { totalCalls, peakCalls }
   }, [chartPoints])
 
   const totalProvidersCount = config?.providers ? config.providers.length : (stats?.upstream_count ?? 0)
@@ -479,6 +482,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       // ignore
     }
     setAgentNudgeDismissed(true)
+    window.dispatchEvent(new Event('lapwing:setup-pref-changed'))
   }
   const partialSectionsText = failedSections
     .map((sec) => t(`overview.section_${sec}`))
@@ -866,15 +870,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <span className="px-2 py-0.5 rounded-md bg-slate-100 text-label-slate-600 font-medium">
                     {t('overview.peak_calls', { count: chartSummary.peakCalls.toLocaleString() })}
                   </span>
-                  {chartSummary.failedCalls > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigateTab?.('logs')}
-                      className="px-2 py-0.5 rounded-md bg-rose-50 text-label-rose-700 border border-rose-200/70 font-medium hover:bg-rose-100/70 transition-colors cursor-pointer"
-                    >
-                      {t('overview.failed_calls', { count: chartSummary.failedCalls.toLocaleString() })}
-                    </button>
-                  )}
                 </div>
               )}
 

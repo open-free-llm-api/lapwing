@@ -88,6 +88,12 @@ func SetupWithOptions(configPath string, opts Options) (*Gateway, error) {
 		closeLog()
 		return nil, fmt.Errorf("sync SQLite credential store: %w", err)
 	}
+	if cfg.SanitizeActiveProviders() {
+		log.Printf("[Gateway] deactivated providers missing credentials; active providers=%v", cfg.ActiveProviders)
+		if err := config.SaveSecretsAndProvidersToDB(metricsMgr.DB(), cfg.DBPath, cfg, false); err != nil {
+			log.Printf("[Gateway] failed to persist sanitized active_providers: %v", err)
+		}
+	}
 
 	adapter.InitSignatureStore(metricsMgr.DB())
 	adapters := adapter.NewRegistry()

@@ -250,7 +250,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-label-slate-500 mt-0.5">
-                    {t('models.lbl_auto_mode')}
+                    {t('models.auto_row_desc')}
                   </p>
                 </div>
               </div>

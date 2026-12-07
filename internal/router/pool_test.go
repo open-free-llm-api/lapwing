@@ -91,6 +91,9 @@ func TestAutoPoolingRespectsQuotaHeadroomAndInFlightLease(t *testing.T) {
 				Name:   "low-rpm",
 				Type:   "openai_chat",
 				Models: []string{"llama-3.3-70b"},
+				ModelStatus: map[string]config.ModelHealth{
+					"llama-3.3-70b": {Available: true},
+				},
 				QuotaSpec: &config.QuotaSpec{
 					QuotaType: "recurring",
 					RPM:       5,
@@ -100,6 +103,9 @@ func TestAutoPoolingRespectsQuotaHeadroomAndInFlightLease(t *testing.T) {
 				Name:   "high-rpm",
 				Type:   "openai_chat",
 				Models: []string{"llama-3.3-70b"},
+				ModelStatus: map[string]config.ModelHealth{
+					"llama-3.3-70b": {Available: true},
+				},
 				QuotaSpec: &config.QuotaSpec{
 					QuotaType: "recurring",
 					RPM:       60,
@@ -173,8 +179,8 @@ func TestAutoRoutingWithProviderPrefixedDefaultModel(t *testing.T) {
 		DefaultModel:    "p2/gemini-2.5-pro",
 		ActiveProviders: []string{"p1", "p2"},
 		Providers: []config.ProviderConfig{
-			{Name: "p1", Type: "google_ai_studio", Models: []string{"gemini-2.5-pro"}},
-			{Name: "p2", Type: "gcp_vertex", Models: []string{"gemini-2.5-pro"}},
+			{Name: "p1", Type: "google_ai_studio", Models: []string{"gemini-2.5-pro"}, ModelStatus: map[string]config.ModelHealth{"gemini-2.5-pro": {Available: true}}},
+			{Name: "p2", Type: "gcp_vertex", Models: []string{"gemini-2.5-pro"}, ModelStatus: map[string]config.ModelHealth{"gemini-2.5-pro": {Available: true}}},
 		},
 	}
 	r := NewRouter(cfg, http.DefaultClient, nil, adapter.NewRegistry())

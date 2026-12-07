@@ -31,9 +31,9 @@ func (r *Router) PreviewAutoPool() []AutoPoolCandidate {
 	for _, p := range cfg.Providers {
 		providerByName[p.Name] = p
 	}
-	autoTarget := cfg.DefaultModel
-	if autoTarget == "" || strings.EqualFold(autoTarget, "auto") {
-		autoTarget = "gemini-3.8-flash"
+	autoTarget := strings.TrimSpace(cfg.DefaultModel)
+	if strings.EqualFold(autoTarget, "auto") {
+		autoTarget = ""
 	}
 	ranked := r.rankPoolChoices(cfg, activeNames, providerByName, autoTarget)
 	out := make([]AutoPoolCandidate, 0, len(ranked))
@@ -125,7 +125,7 @@ func (r *Router) expandRouteTargets(cfg *config.Config, route config.RouteConfig
 			if !exists {
 				continue
 			}
-			if !activeSet[strings.ToLower(p.Name)] {
+			if !activeSet[strings.ToLower(p.Name)] || providerMissingRequiredCredentials(p) {
 				continue
 			}
 			exactModel := matchModelOnProvider(p, targetModel)

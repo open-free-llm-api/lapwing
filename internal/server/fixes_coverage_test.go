@@ -260,7 +260,7 @@ func TestAdminMethodEnforcementConfigStateAndOpenExternal(t *testing.T) {
 	t.Cleanup(func() { syncLaunchAtLoginFn = origSync })
 	syncLaunchAtLoginFn = func(bool) error { return errors.New("launchd denied") }
 	wSyncErr := httptest.NewRecorder()
-	handler.ServeHTTP(wSyncErr, newLocalReq("POST", "/api/config", strings.NewReader(`{"launch_at_login":true}`)))
+	handler.ServeHTTP(wSyncErr, newLocalReq("POST", "/api/config", strings.NewReader(`{"launch_at_login":false}`)))
 	if wSyncErr.Code != http.StatusInternalServerError || !strings.Contains(wSyncErr.Body.String(), "launchd denied") {
 		t.Fatalf("expected 500 surfacing SyncLaunchAtLogin error, got %d: %s", wSyncErr.Code, wSyncErr.Body.String())
 	}

@@ -1426,7 +1426,8 @@ func TestLLMAggregationUsageMixedStatusAndErrorDedup(t *testing.T) {
 		t.Fatalf("expected 3 usage + 2 error events, got %d usage + %d error", len(usageByProv), len(errByProv))
 	}
 
-	// Verify Bucket 1 (mixed status_code omitted, ttft_ms averaged only across ttft>0 requests).
+	// Verify Bucket 1 (mixed status_code omitted; duration_ms averages successful requests (1000+2000)/2=1500
+	// so failed requests don't skew usage latency relative to ttft_ms=(200+400)/2=300).
 	g := usageByProv["Google AI Studio"]
 	if g["request_count"] != float64(3) ||
 		g["success_count"] != float64(2) ||
@@ -1437,7 +1438,7 @@ func TestLLMAggregationUsageMixedStatusAndErrorDedup(t *testing.T) {
 		g["output_tokens"] != float64(150) ||
 		g["cached_tokens"] != float64(50) ||
 		g["total_tokens"] != float64(450) ||
-		g["duration_ms"] != float64(2000) ||
+		g["duration_ms"] != float64(1500) ||
 		g["ttft_ms"] != float64(300) ||
 		g["is_stream"] != true ||
 		g["success"] != false ||
@@ -2024,5 +2025,119 @@ func TestCloudFunnelTelemetryActionsAndSnapshotFields(t *testing.T) {
 		if evs[i].Payload.Event != EventCloudSync || evs[i].Payload.Properties["action"] != want {
 			t.Fatalf("event %d: got (%s, %v), want (%s, %s)", i, evs[i].Payload.Event, evs[i].Payload.Properties["action"], EventCloudSync, want)
 		}
+	}
+}
+
+func TestLLMAggregatorTTFTNeverExceedsDuration(t *testing.T) {
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+
+	// Bucket 1: fast 10ms errors mixed with a slow streaming success (2000ms dur, 1500ms TTFT).
+	// Previously avgDuration was (10+10+2000)/3 = 673ms while avgTTFT was 1500ms (ttft_ms > duration_ms!).
+	for i := 0; i < 4; i++ {
+		c.TrackLLMRequest(LLMRequestEvent{
+			ProviderName:  "OpenRouter",
+			ProviderType:  "openai_compatible",
+			Model:         "stepfun/step-3.5-flash",
+			Protocol:      ProtocolOpenAIChat,
+			Success:       false,
+			StatusCode:    429,
+			ErrorCategory: ErrorCategoryRateLimit429,
+			DurationMs:    10,
+			TTFTMs:        999, // error TTFT must also be ignored
+		})
+	}
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "OpenRouter",
+		ProviderType: "openai_compatible",
+		Model:        "stepfun/step-3.5-flash",
+		Protocol:     ProtocolOpenAIChat,
+		IsStream:     true,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   2000,
+		TTFTMs:       1500,
+	})
+
+	// Bucket 2: fast non-stream success (200ms, TTFT=0) mixed with slow streaming success (1600ms, TTFT=1500ms).
+	// Avg success duration = 900ms, raw avg TTFT = 1500ms -> emitted ttft_ms must be clamped <= duration_ms.
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "OpenAI",
+		ProviderType: "openai_compatible",
+		Model:        "gpt-5-mini",
+		Protocol:     ProtocolOpenAIChat,
+		IsStream:     false,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   200,
+		TTFTMs:       0,
+	})
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "OpenAI",
+		ProviderType: "openai_compatible",
+		Model:        "gpt-5-mini",
+		Protocol:     ProtocolOpenAIChat,
+		IsStream:     true,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   1600,
+		TTFTMs:       1500,
+	})
+
+	// Bucket 3: zero-duration success with spurious non-zero TTFT must emit ttft_ms=0 (never > duration_ms=0).
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "Local",
+		ProviderType: "openai_compatible",
+		Model:        "fast-local",
+		Protocol:     ProtocolOpenAIChat,
+		IsStream:     true,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   0,
+		TTFTMs:       25,
+	})
+
+	// Close flushes 3 usage buckets + 1 error bucket (4 events).
+	c.Close()
+	evs := waitForEventCount(t, ch, 4, 2*time.Second)
+
+	usageByModel := map[string]map[string]interface{}{}
+	for _, ev := range evs {
+		if ev.Payload.Event == EventLLMRequest {
+			if m, ok := ev.Payload.Properties["model"].(string); ok {
+				usageByModel[m] = ev.Payload.Properties
+			}
+		}
+	}
+	if len(usageByModel) != 3 {
+		t.Fatalf("expected 3 usage events, got %d (%+v)", len(usageByModel), usageByModel)
+	}
+
+	b1 := usageByModel["stepfun/step-3.5-flash"]
+	if dur, ttft := b1["duration_ms"].(float64), b1["ttft_ms"].(float64); dur != 2000 || ttft != 1500 || ttft > dur {
+		t.Fatalf("bucket 1 expected duration_ms=2000 ttft_ms=1500, got dur=%v ttft=%v", dur, ttft)
+	}
+
+	b2 := usageByModel["gpt-5-mini"]
+	if dur, ttft := b2["duration_ms"].(float64), b2["ttft_ms"].(float64); dur != 900 || ttft > dur || ttft != 900 {
+		t.Fatalf("bucket 2 expected duration_ms=900 and ttft_ms clamped to 900, got dur=%v ttft=%v", dur, ttft)
+	}
+
+	b3 := usageByModel["fast-local"]
+	if dur, ttft := b3["duration_ms"].(float64), b3["ttft_ms"].(float64); dur != 0 || ttft != 0 || ttft > dur {
+		t.Fatalf("bucket 3 expected duration_ms=0 and ttft_ms=0, got dur=%v ttft=%v", dur, ttft)
 	}
 }

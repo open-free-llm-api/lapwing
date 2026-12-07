@@ -21,8 +21,23 @@ func TestRoutesCRUDAndModelsExposure(t *testing.T) {
 		DefaultModel:    "gemini-2.5-flash",
 		ActiveProviders: []string{"openrouter", "groq"},
 		Providers: []config.ProviderConfig{
-			{Name: "openrouter", Type: "openai_chat", Models: []string{"claude-sonnet-4-6", "qwen/qwen3-coder:free"}},
-			{Name: "groq", Type: "openai_chat", Models: []string{"llama-3.3-70b"}},
+			{
+				Name:   "openrouter",
+				Type:   "openai_chat",
+				Models: []string{"claude-sonnet-4-6", "qwen/qwen3-coder:free", "untested-model"},
+				ModelStatus: map[string]config.ModelHealth{
+					"claude-sonnet-4-6":     {Available: true},
+					"qwen/qwen3-coder:free": {Available: true},
+				},
+			},
+			{
+				Name:   "groq",
+				Type:   "openai_chat",
+				Models: []string{"llama-3.3-70b"},
+				ModelStatus: map[string]config.ModelHealth{
+					"llama-3.3-70b": {Available: true},
+				},
+			},
 		},
 	}
 	if err := config.SaveConfig(cfgPath, cfg); err != nil {

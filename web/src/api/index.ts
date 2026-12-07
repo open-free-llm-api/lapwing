@@ -265,6 +265,7 @@ export interface GatewayConfig {
   launch_at_login?: boolean
   minimize_to_tray?: boolean
   telemetry_enabled?: boolean
+  setup_completed?: boolean
   allow_lan: boolean
   providers: ProviderConfig[]
   routes?: RouteConfig[]
@@ -687,7 +688,7 @@ export const api = {
       body: JSON.stringify(settings),
     }),
   testProvider: (provider: string) =>
-    request<{ provider?: string; model?: string; status: string; latency_ms: number; error?: string; updated_at?: number }>('/api/providers/test', {
+    request<{ provider?: string; model?: string; status: string; latency_ms: number; error?: string; updated_at?: number; provider_disabled?: boolean }>('/api/providers/test', {
       method: 'POST',
       body: JSON.stringify({ provider }),
     }),
@@ -725,7 +726,7 @@ export const api = {
     },
     options?: { signal?: AbortSignal }
   ) =>
-    request<{ model: string; status: 'healthy' | 'error' | 'skipped'; latency_ms: number; error?: string; updated_at?: number }>('/api/models/test', {
+    request<{ model: string; status: 'healthy' | 'error' | 'skipped'; latency_ms: number; error?: string; updated_at?: number; provider_disabled?: boolean }>('/api/models/test', {
       method: 'POST',
       body: JSON.stringify(params),
       signal: options?.signal,
@@ -740,7 +741,7 @@ export const api = {
     models?: string[]
     model_status: Record<string, ModelHealth>
   }) =>
-    request<{ success: boolean; message: string }>('/api/providers/models/status', {
+    request<{ success: boolean; message: string; provider_disabled?: boolean }>('/api/providers/models/status', {
       method: 'POST',
       body: JSON.stringify(params),
     }),

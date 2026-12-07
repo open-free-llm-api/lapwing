@@ -17,25 +17,36 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
   const { t } = useTranslation()
   const providers = config.providers || []
   const active = providers.filter(p => config.active_providers == null || config.active_providers.includes(p.name))
-  const verified = active.some(p => p.models?.some(model => p.model_status?.[model]?.available))
-  const provider = active.find(p => p.models?.some(model => p.model_status?.[model]?.available !== false)) || active[0]
+  const isKeylessCurated = (p: (typeof active)[number]) => p.source === 'freellm_curated' && !p.api_key?.trim()
+  const testable = active.filter(p => !isKeylessCurated(p))
+  const verifiedProvider =
+    testable.find(p => p.models?.some(model => p.model_status?.[model]?.available)) ||
+    active.find(p => p.models?.some(model => p.model_status?.[model]?.available))
+  const verified = Boolean(verifiedProvider)
+  const provider =
+    verifiedProvider ||
+    testable.find(p => p.models?.some(model => p.model_status?.[model]?.available !== false)) ||
+    testable[0] ||
+    active.find(p => p.models?.some(model => p.model_status?.[model]?.available !== false)) ||
+    active[0]
   const proxyAgents = agents.filter(a => a.supports_proxy !== false && a.integration_mode !== 'config_only')
   const connected = proxyAgents.find(a => a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured'))
   const installed = proxyAgents.find(a => a.cli_installed)
   // Order: add -> verify -> playground. The gateway is live once the
   // Playground answers; connecting an agent comes after, as a follow-up
-  // nudge, not a blocking step. A catalog provider without a key cannot
-  // verify yet, so the verify step first becomes "fill in the key".
+  // nudge, not a blocking step. Keyless catalog imports stay inactive until
+  // keyed, so when no active testable provider exists yet, step 2 becomes
+  // "fill in the key" for the first keyless curated import.
   const steps = ['channel', 'model', 'request', 'agent']
-  const keylessCurated = active.find(p => p.source === 'freellm_curated' && !p.api_key?.trim())
+  const keylessCurated = providers.find(isKeylessCurated)
   const doneRequest = activity.playground_succeeded || activity.client_succeeded
   // The key step only blocks when nothing can be verified yet: as soon as
   // one active provider is testable, verification proceeds with it and the
   // remaining keyless imports can be keyed later from the Providers page.
-  const hasTestable = active.some(p => !(p.source === 'freellm_curated' && !p.api_key?.trim()))
+  const hasTestable = testable.length > 0
   const needsKey = !verified && !activity.playground_succeeded && !!keylessCurated && !hasTestable
   let current = 0
-  if (provider) {
+  if (provider || needsKey) {
     current = 1
     if (verified || activity.playground_succeeded) current = doneRequest ? 3 : 2
   }
@@ -84,7 +95,7 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
           {!paused && current === 0 && (
             <button
               type="button"
-              onClick={() => onNavigate('settings')}
+              onClick={() => onNavigate('settings', { section: 'storage' })}
               className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors"
             >
               <ImportIcon className="w-3.5 h-3.5 shrink-0" />

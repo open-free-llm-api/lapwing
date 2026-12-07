@@ -1594,6 +1594,11 @@ func (s *Server) handleAPIGatewayReload(w http.ResponseWriter, r *http.Request) 
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "message": "Failed to load provider credentials from SQLite: " + err.Error()})
 			return
 		}
+		if newCfg.SanitizeActiveProviders() {
+			_ = config.SaveSecretsAndProvidersToDB(s.metrics.DB(), newCfg.DBPath, newCfg, false)
+		}
+	} else {
+		newCfg.SanitizeActiveProviders()
 	}
 	s.mu.Lock()
 	oldProxy := ""
@@ -2098,6 +2103,7 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 			safeProviders[i] = pCopy
 		}
 		safeCfg.Providers = safeProviders
+		safeCfg.LaunchAtLogin = config.BoolPtr(curCfg.IsLaunchAtLoginEnabled())
 		safeCfg.TelemetryEnabled = config.BoolPtr(curCfg.IsTelemetryEnabled())
 		if s.metrics != nil && s.metrics.DBPath() != "" {
 			safeCfg.DBPath = s.metrics.DBPath()
@@ -2196,8 +2202,11 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 		if _, hasVerbose := rawFields["verbose_logging"]; !hasVerbose {
 			newCfg.VerboseLogging = curCfg.VerboseLogging
 		}
-		if _, hasAutoStart := rawFields["launch_at_login"]; !hasAutoStart {
-			newCfg.LaunchAtLogin = curCfg.LaunchAtLogin
+		if newCfg.LaunchAtLogin == nil {
+			newCfg.LaunchAtLogin = config.BoolPtr(curCfg.IsLaunchAtLoginEnabled())
+		}
+		if _, hasSetupCompleted := rawFields["setup_completed"]; !hasSetupCompleted {
+			newCfg.SetupCompleted = curCfg.SetupCompleted
 		}
 		if newCfg.AutoFallback == nil {
 			newCfg.AutoFallback = config.BoolPtr(curCfg.IsAutoFallbackEnabled())
@@ -2223,7 +2232,7 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 		if _, hasProviders := rawFields["providers"]; !hasProviders && len(curCfg.Providers) > 0 {
 			newCfg.Providers = curCfg.Providers
 		}
-		if _, hasActive := rawFields["active_providers"]; !hasActive && len(curCfg.ActiveProviders) > 0 {
+		if _, hasActive := rawFields["active_providers"]; !hasActive && curCfg.ActiveProviders != nil {
 			newCfg.ActiveProviders = curCfg.ActiveProviders
 		}
 		if _, hasRoutes := rawFields["routes"]; !hasRoutes {
@@ -2272,10 +2281,14 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 				newCfg.Providers[i].CredentialsJSON = ""
 			}
 		}
+		// Never allow providers without required credentials (API key or
+		// service-account JSON, unless explicitly a local loopback endpoint)
+		// to remain in ActiveProviders.
+		newCfg.SanitizeActiveProviders()
 
-		launchChanged := curCfg.LaunchAtLogin != newCfg.LaunchAtLogin
+		launchChanged := curCfg.IsLaunchAtLoginEnabled() != newCfg.IsLaunchAtLoginEnabled()
 		if launchChanged {
-			if err := syncLaunchAtLoginFn(newCfg.LaunchAtLogin); err != nil {
+			if err := syncLaunchAtLoginFn(newCfg.IsLaunchAtLoginEnabled()); err != nil {
 				s.configWriteMu.Unlock()
 				log.Printf("[Gateway] failed to sync launch-at-login setting: %v", err)
 				writeJSONError(w, http.StatusInternalServerError, "Failed to sync launch-at-login setting: "+err.Error())
@@ -2696,18 +2709,52 @@ func isModelNotFoundProbeError(err error) bool {
 		strings.Contains(msg, "model_not_found")
 }
 
-func (s *Server) recordProviderModelProbe(providerName, modelName string, available bool, latencyMs int64, errMsg string) int64 {
+// providerHasNoAvailableModels reports whether every testable model on p has
+// been probed/marked and zero listed models remain available.
+// Returns false if p has no models, no model status yet, any model is marked
+// available, or any chat-capable model has not yet been tested.
+func providerHasNoAvailableModels(p config.ProviderConfig) bool {
+	if len(p.Models) == 0 || len(p.ModelStatus) == 0 {
+		return false
+	}
+	totalChat := 0
+	testedChat := 0
+	testedAll := 0
+	for _, m := range p.Models {
+		st, hasStatus := p.ModelStatus[m]
+		if hasStatus && st.Available {
+			return false
+		}
+		if hasStatus {
+			testedAll++
+		}
+		isChat, _, _ := classifyModel(m)
+		if isChat {
+			totalChat++
+			if !hasStatus {
+				return false
+			}
+			testedChat++
+		}
+	}
+	if totalChat > 0 {
+		return testedChat == totalChat
+	}
+	return testedAll == len(p.Models)
+}
+
+func (s *Server) recordProviderModelProbe(providerName, modelName string, available bool, latencyMs int64, errMsg string) (int64, bool) {
 	if s == nil || strings.TrimSpace(providerName) == "" || strings.TrimSpace(modelName) == "" {
-		return 0
+		return 0, false
 	}
 	nowUnix := time.Now().Unix()
 
 	s.configWriteMu.Lock()
 	nextCfg := s.GetConfig()
-	found := false
+	targetIdx := -1
 	for i := range nextCfg.Providers {
 		if strings.EqualFold(nextCfg.Providers[i].Name, providerName) {
-			found = true
+			targetIdx = i
 			if nextCfg.Providers[i].ModelStatus == nil {
 				nextCfg.Providers[i].ModelStatus = make(map[string]config.ModelHealth)
 			}
@@ -2722,9 +2769,14 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 			break
 		}
 	}
-	if !found {
+	if targetIdx < 0 {
 		s.configWriteMu.Unlock()
-		return 0
+		return 0, false
+	}
+
+	providerDisabled := false
+	if !available && providerHasNoAvailableModels(nextCfg.Providers[targetIdx]) {
+		providerDisabled = nextCfg.DeactivateProvider(nextCfg.Providers[targetIdx].Name)
 	}
 
 	if s.metrics != nil && s.metrics.DB() != nil {
@@ -2738,10 +2790,18 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 	if s.router != nil {
 		s.router.UpdateConfig(s.cfg)
 	}
+	var cfgSnapshot *config.Config
+	if providerDisabled {
+		cfgSnapshot = s.cfg.Clone()
+	}
 	s.mu.Unlock()
 	s.configWriteMu.Unlock()
 
-	return nowUnix
+	if providerDisabled && cfgSnapshot != nil {
+		s.syncConfiguredAgents(cfgSnapshot)
+	}
+
+	return nowUnix, providerDisabled
 }
 
 func (s *Server) handleAPIProviderTest(w http.ResponseWriter, r *http.Request) {
@@ -2780,6 +2840,7 @@ func (s *Server) handleAPIProviderTest(w http.ResponseWriter, r *http.Request) {
 	status := "error"
 	errMsg := ""
 	var updatedAt int64
+	providerDisabled := false
 
 	for idx, cand := range candidates {
 		testModel = cand
@@ -2797,25 +2858,30 @@ func (s *Server) handleAPIProviderTest(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			status = "healthy"
 			errMsg = ""
-			updatedAt = s.recordProviderModelProbe(provName, testModel, true, dur.Milliseconds(), "")
+			updatedAt, _ = s.recordProviderModelProbe(provName, testModel, true, dur.Milliseconds(), "")
 			break
 		}
 		redacted := redactProviderSecrets(err, targetProv)
 		status = "error"
 		errMsg = redacted.Error()
-		updatedAt = s.recordProviderModelProbe(provName, testModel, false, dur.Milliseconds(), errMsg)
+		var disabled bool
+		updatedAt, disabled = s.recordProviderModelProbe(provName, testModel, false, dur.Milliseconds(), errMsg)
+		if disabled {
+			providerDisabled = true
+		}
 		// Only continue to the next candidate on model-level 404/410; stop immediately on auth/network/rate-limit errors.
 		if !isModelNotFoundProbeError(redacted) || idx == len(candidates)-1 {
 			break
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"provider":   provName,
-		"model":      testModel,
-		"status":     status,
-		"latency_ms": dur.Milliseconds(),
-		"error":      errMsg,
-		"updated_at": updatedAt,
+		"provider":          provName,
+		"model":             testModel,
+		"status":            status,
+		"latency_ms":        dur.Milliseconds(),
+		"error":             errMsg,
+		"updated_at":        updatedAt,
+		"provider_disabled": providerDisabled,
 	})
 }
 
@@ -2837,7 +2903,7 @@ func classifyModel(name string) (isChat bool, category string, note string) {
 	if strings.Contains(nl, "computer-use") {
 		return false, "computer_use", "Computer-use control model"
 	}
-	if strings.Contains(nl, "banana") || strings.Contains(nl, "imagen") {
+	if strings.Contains(nl, "image") || strings.Contains(nl, "banana") || strings.Contains(nl, "imagen") {
 		return false, "image_gen", "Image generation model"
 	}
 	if strings.Contains(nl, "embedding") {
@@ -3045,16 +3111,18 @@ func (s *Server) handleAPIModelTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var updatedAt int64
+	providerDisabled := false
 	if req.Persist && strings.TrimSpace(req.Provider) != "" {
-		updatedAt = s.recordProviderModelProbe(req.Provider, testModel, status == "healthy", dur.Milliseconds(), errMsg)
+		updatedAt, providerDisabled = s.recordProviderModelProbe(req.Provider, testModel, status == "healthy", dur.Milliseconds(), errMsg)
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"model":      testModel,
-		"status":     status,
-		"latency_ms": dur.Milliseconds(),
-		"error":      errMsg,
-		"updated_at": updatedAt,
+		"model":             testModel,
+		"status":            status,
+		"latency_ms":        dur.Milliseconds(),
+		"error":             errMsg,
+		"updated_at":        updatedAt,
+		"provider_disabled": providerDisabled,
 	})
 }
 
@@ -3077,10 +3145,10 @@ func (s *Server) handleAPIProviderModelsStatus(w http.ResponseWriter, r *http.Re
 
 	s.configWriteMu.Lock()
 	nextCfg := s.GetConfig()
-	found := false
+	targetIdx := -1
 	for i := range nextCfg.Providers {
 		if strings.EqualFold(nextCfg.Providers[i].Name, req.Provider) {
-			found = true
+			targetIdx = i
 			if len(req.Models) > 0 {
 				nextCfg.Providers[i].Models = req.Models
 			}
@@ -3096,10 +3164,15 @@ func (s *Server) handleAPIProviderModelsStatus(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	if !found {
+	if targetIdx < 0 {
 		s.configWriteMu.Unlock()
 		writeJSONError(w, http.StatusNotFound, "Provider not found")
 		return
+	}
+
+	providerDisabled := false
+	if providerHasNoAvailableModels(nextCfg.Providers[targetIdx]) {
+		providerDisabled = nextCfg.DeactivateProvider(nextCfg.Providers[targetIdx].Name)
 	}
 
 	// Persist to SQLite outside s.mu so disk writes do not block proxy traffic.
@@ -3121,8 +3194,9 @@ func (s *Server) handleAPIProviderModelsStatus(w http.ResponseWriter, r *http.Re
 	s.syncConfiguredAgents(cfgSnapshot)
 
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"success": true,
-		"message": "Model availability saved and applied",
+		"success":           true,
+		"message":           "Model availability saved and applied",
+		"provider_disabled": providerDisabled,
 	})
 }
 

@@ -757,9 +757,17 @@ func (c *Client) flushLLM(ctx context.Context) {
 		props["output_tokens"] = clampInt64ToInt(b.outputTokens, 0, maxSingleTokens)
 		props["cached_tokens"] = clampInt64ToInt(b.cachedTokens, 0, maxSingleTokens)
 		props["total_tokens"] = clampInt64ToInt(b.totalTokens, 0, maxTotalTokens)
-		props["duration_ms"] = roundedAvgInt64(b.durationSumMs, b.requestCount)
+		avgDur := roundedAvgInt64(b.durationSumMs, b.requestCount)
+		if b.successCount > 0 {
+			avgDur = roundedAvgInt64(b.successDurationSumMs, b.successCount)
+		}
+		props["duration_ms"] = avgDur
 		if b.ttftCount > 0 {
-			props["ttft_ms"] = roundedAvgInt64(b.ttftSumMs, b.ttftCount)
+			avgTTFT := roundedAvgInt64(b.ttftSumMs, b.ttftCount)
+			if avgTTFT > avgDur {
+				avgTTFT = avgDur
+			}
+			props["ttft_ms"] = avgTTFT
 		} else {
 			props["ttft_ms"] = 0
 		}

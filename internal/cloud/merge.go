@@ -265,7 +265,7 @@ func MergeCloudProviders(curCfg *config.Config, cloudProviders []CloudProvider) 
 		if exists {
 			shouldEnable = existingActiveSet[strings.ToLower(strings.TrimSpace(prev.Name))]
 		}
-		if shouldEnable {
+		if shouldEnable && merged.HasRequiredCredentials() {
 			cloudActiveNames = append(cloudActiveNames, finalName)
 		}
 	}
@@ -506,6 +506,9 @@ func UpsertImportedProviders(cur *config.Config, incoming []CloudProvider, uid s
 			}
 			if source == config.SourceFreeLLMVault && !cp.ProviderDeprecated {
 				p.APIKey = cp.APIKey
+				if !p.HasRequiredCredentials() {
+					deactivateProvider(next, p.Name)
+				}
 			}
 			res.UpdatedCount++
 			continue
@@ -545,7 +548,7 @@ func UpsertImportedProviders(cur *config.Config, incoming []CloudProvider, uid s
 			qSpec = &qCopy
 		}
 
-		next.Providers = append(next.Providers, config.ProviderConfig{
+		newProv := config.ProviderConfig{
 			Name:        name,
 			Label:       cleanCloudLabel(name, cp.DisplayName),
 			Type:        resolveGatewayType(cp),
@@ -557,14 +560,19 @@ func UpsertImportedProviders(cur *config.Config, incoming []CloudProvider, uid s
 			Models:      activeModels,
 			QuotaSpec:   qSpec,
 			ModelQuotas: quotas,
-		})
-		// A provider the user explicitly imported is meant to be used, so
-		// a newly appended provider starts active. The catalog payload's
-		// enabled flag carries no per-user intent (FreeLLM stamps every
-		// curated entry enabled:false), so curated imports ignore it;
-		// vault imports keep honoring it, as it reflects real account state.
-		if source == config.SourceFreeLLMCurated || cp.Enabled == nil || *cp.Enabled {
-			next.ActiveProviders = append(next.ActiveProviders, name)
+		}
+		next.Providers = append(next.Providers, newProv)
+		// Providers without required credentials (e.g. keyless curated directory
+		// imports) must never start active; they auto-activate once the user
+		// configures an API key or credentials.
+		if (cp.Enabled == nil || *cp.Enabled) && newProv.HasRequiredCredentials() {
+			if next.ActiveProviders != nil {
+				next.ActiveProviders = append(next.ActiveProviders, name)
+			}
+		} else if next.ActiveProviders == nil {
+			// ActiveProviders == nil means all providers are implicitly active;
+			// materialize an explicit slice so this inactive/keyless import stays off.
+			deactivateProvider(next, name)
 		}
 		res.AddedCount++
 		res.AddedModelsCount += len(activeModels)

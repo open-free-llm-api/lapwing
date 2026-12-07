@@ -182,6 +182,11 @@ func TestDirectImportWithoutLoginKeepsSecretsPrivate(t *testing.T) {
 	if ps[2].APIKey != "" {
 		t.Fatal("existing credentials reused")
 	}
+	// Keyless deep-link import must never be activated, while existing keyed providers stay active.
+	activeAfterKeyless := srv.GetConfig().ActiveProviders
+	if activeAfterKeyless == nil || strings.Join(activeAfterKeyless, ",") != "Groq,Groq (2)" {
+		t.Fatalf("expected ActiveProviders=[Groq, Groq (2)] excluding keyless Groq (3), got %#v", activeAfterKeyless)
+	}
 	cleaned, _ := cloud.ClearCloudProviders(srv.GetConfig())
 	if len(cleaned.Providers) != 3 {
 		t.Fatal("logout removed manual imports")
@@ -932,15 +937,23 @@ func TestCloudPublicCatalogFreeTierPlusGatesRestoreAndRouterDeprecation(t *testi
 	if claimRes.AddedCount != 2 || claimRes.AddedModelsCount != 3 || claimRes.NotModified {
 		t.Fatalf("unexpected claim SyncResult: %+v", claimRes)
 	}
-	// Simulate user pasting API keys on their cloud channels & adding a custom model.
+	// Keyless curated imports must remain inactive until the user adds API keys.
+	for _, activeName := range srv.GetConfig().ActiveProviders {
+		if strings.Contains(strings.ToLower(activeName), "nvidia") || strings.Contains(strings.ToLower(activeName), "openrouter") {
+			t.Fatalf("keyless curated provider %q must not be active immediately after claim", activeName)
+		}
+	}
+	// Simulate user pasting API keys on their cloud channels (which activates them) & adding a custom model.
 	withUserKeys := srv.GetConfig().Clone()
 	for i := range withUserKeys.Providers {
 		switch withUserKeys.Providers[i].CloudID {
 		case "curated:nvidia-nim":
 			withUserKeys.Providers[i].APIKey = "nvapi-user-key"
 			withUserKeys.Providers[i].Models = append(withUserKeys.Providers[i].Models, "user-custom-model")
+			withUserKeys.ActiveProviders = append(withUserKeys.ActiveProviders, withUserKeys.Providers[i].Name)
 		case "curated:openrouter":
 			withUserKeys.Providers[i].APIKey = "sk-or-user-key"
+			withUserKeys.ActiveProviders = append(withUserKeys.ActiveProviders, withUserKeys.Providers[i].Name)
 		}
 	}
 	if err := srv.applyCloudConfigChange(withUserKeys); err != nil {

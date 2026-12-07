@@ -32,6 +32,7 @@ import {
   Info,
   Cloud,
   ChevronDown,
+  ArrowUpDown,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../i18n'
@@ -167,6 +168,9 @@ const normalizeFormProviderType = (rawType?: string): string => {
 const isVertexProviderType = (type?: string) =>
   ['gcp_vertex_ai', 'vertex_ai', 'gcp'].includes((type || '').trim().toLowerCase())
 
+const isAiStudioProviderType = (type?: string) =>
+  ['google_ai_studio', 'ai_studio'].includes((type || '').trim().toLowerCase())
+
 const isMaskedSecretValue = (val?: string) => {
   const trimmed = (val || '').trim()
   return trimmed !== '' && (trimmed === '••••••••' || /^[•*]+$/.test(trimmed))
@@ -176,13 +180,15 @@ const isLocalNoAuthEndpoint = (rawUrl?: string) => {
   const s = (rawUrl || '').trim().toLowerCase()
   if (!s) return false
   try {
-    const u = new URL(s.startsWith('http') ? s : `http://${s}`)
+    const u = new URL(s.includes('://') ? s : `http://${s}`)
+    const host = u.hostname.replace(/^\[|\]$/g, '')
     return (
-      u.hostname === 'localhost' ||
-      u.hostname === '127.0.0.1' ||
-      u.hostname === '0.0.0.0' ||
-      u.hostname === '::1' ||
-      u.hostname === 'host.docker.internal'
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === 'host.docker.internal' ||
+      host.endsWith('.local')
     )
   } catch {
     return false
@@ -427,7 +433,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [cloudImportMenuOpen])
-  const [activeTab, setActiveTab] = useState<'overview' | 'models' | 'logs'>('overview')
+  const [activeTab, setActiveTab] = useState<'overview' | 'logs'>('overview')
   const [connectionTests, setConnectionTests] = useState<Record<string, { busy?: boolean; message: string; ok?: boolean }>>({})
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const [menuPos, setMenuPos] = useState<{ top?: number; bottom?: number; right: number }>({ right: 16 })
@@ -565,12 +571,22 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   >({})
   const [modelCategoryFilter, setModelCategoryFilter] = useState<'all' | 'chat' | 'special'>('all')
   const [sourceFilter, setSourceFilter] = useState<'all' | 'local' | 'cloud'>('all')
+  const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'available' | 'unavailable'>('all')
+  const [sortMode, setSortMode] = useState<'name' | 'priority'>('name')
   const [checkedProviderIds, setCheckedProviderIds] = useState<string[]>([])
   const [bulkTesting, setBulkTesting] = useState(false)
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; ok: number; fail: number } | null>(null)
   const [rowTestResults, setRowTestResults] = useState<
     Record<string, { status: 'testing' | 'ok' | 'fail'; latencyMs?: number; error?: string }>
   >({})
+  const clearRowTestResult = useCallback((providerId: string) => {
+    setRowTestResults((prev) => {
+      if (!(providerId in prev)) return prev
+      const next = { ...prev }
+      delete next[providerId]
+      return next
+    })
+  }, [])
   const bulkAbortRef = useRef(false)
   const [cardStatusFilter, setCardStatusFilter] = useState<'all' | 'available' | 'unavailable'>('available')
   const [cardSearchKeyword, setCardSearchKeyword] = useState('')
@@ -707,6 +723,66 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     []
   )
 
+  const applyLocalProviderDisabled = useCallback((providerName: string) => {
+    if (!providerName) return
+    const targetLower = providerName.toLowerCase()
+    setRawConfig((prev) => {
+      if (!prev) return prev
+      const baseActive =
+        prev.active_providers == null
+          ? (prev.providers || []).map((p) => p.name)
+          : prev.active_providers
+      const nextActive = baseActive.filter((n) => n.toLowerCase() !== targetLower)
+      if (prev.active_providers != null && nextActive.length === prev.active_providers.length) {
+        return prev
+      }
+      return { ...prev, active_providers: nextActive }
+    })
+  }, [])
+
+  const disableProviderOnServer = useCallback(async (providerName: string): Promise<boolean> => {
+    if (!providerName) return false
+    try {
+      const current = (await api.getConfig()).config
+      if (!current) return false
+      const currentActive = getEffectiveActiveList(current)
+      const targetLower = providerName.toLowerCase()
+      if (!currentActive.some((n) => n.toLowerCase() === targetLower)) {
+        return false
+      }
+      const updatedActive = currentActive.filter((n) => n.toLowerCase() !== targetLower)
+      await api.saveConfig({
+        ...current,
+        active_providers: updatedActive,
+      })
+      applyLocalProviderDisabled(providerName)
+      return true
+    } catch {
+      return false
+    }
+  }, [applyLocalProviderDisabled])
+
+  const hasZeroAvailableModelsAfterTest = (
+    models: string[],
+    modelStatus?: Record<string, { available: boolean }>
+  ): boolean => {
+    if (!models.length || !modelStatus || Object.keys(modelStatus).length === 0) return false
+    let totalChat = 0
+    let testedChat = 0
+    let testedAll = 0
+    for (const m of models) {
+      const st = modelStatus[m]
+      if (st && st.available) return false
+      if (st) testedAll++
+      if (getModelCategoryInfo(m).isChat) {
+        totalChat++
+        if (!st) return false
+        testedChat++
+      }
+    }
+    return totalChat > 0 ? testedChat === totalChat : testedAll === models.length
+  }
+
   const applyLocalModelProbeStatus = useCallback(
     (
       providerName: string,
@@ -771,6 +847,10 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           setConnectionTests((prev) =>
             prev[targetProviderName]?.ok === false ? { ...prev, [targetProviderName]: { busy: false, message: '' } } : prev
           )
+          clearRowTestResult(targetProviderName)
+        } else if (res.provider_disabled) {
+          applyLocalProviderDisabled(targetProviderName)
+          showToast(t('providers.toast_auto_disabled_zero_models', { name: targetProviderName }), 'info')
         }
       }
       if (selectedIdRef.current !== targetProviderName) return
@@ -848,6 +928,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     let completedCount = 0
     let availableCount = 0
     let unavailableCount = 0
+    let disabledByServer = false
     const batchUpdates: Record<string, { available: boolean; latencyMs?: number; error?: string; updatedAt?: number }> = {}
 
     const isVertex = isVertexProviderType(prov.type)
@@ -888,6 +969,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             error: res.error,
             updatedAt: res.updated_at,
           }
+        }
+        if (res.provider_disabled) {
+          disabledByServer = true
         }
         if (runId !== cardBatchRunRef.current || controller.signal.aborted) {
           applyLocalModelProbeStatuses(prov.name, batchUpdates)
@@ -942,19 +1026,38 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     cardBatchAbortRef.current = null
     setCardBatchTesting(false)
     applyLocalModelProbeStatuses(prov.name, batchUpdates)
+    let autoDisabled = false
     if (availableCount > 0) {
       setConnectionTests((prev) =>
         prev[prov.name]?.ok === false ? { ...prev, [prov.name]: { busy: false, message: '' } } : prev
       )
+      clearRowTestResult(prov.name)
+    } else if (chatModels.length > 0) {
+      if (disabledByServer) {
+        applyLocalProviderDisabled(prov.name)
+        autoDisabled = true
+      } else {
+        autoDisabled = await disableProviderOnServer(prov.name)
+      }
     }
-    showToast(
-      t('providers.toast_batch_done', {
-        total: chatModels.length,
-        avail: availableCount,
-        unavail: unavailableCount,
-      }),
-      availableCount > 0 ? 'success' : 'error'
-    )
+    if (autoDisabled) {
+      showToast(
+        t('providers.toast_batch_done_disabled', {
+          name: prov.name,
+          total: chatModels.length,
+        }),
+        'error'
+      )
+    } else {
+      showToast(
+        t('providers.toast_batch_done', {
+          total: chatModels.length,
+          avail: availableCount,
+          unavail: unavailableCount,
+        }),
+        availableCount > 0 ? 'success' : 'error'
+      )
+    }
   }
 
   const handleCardFetchModels = async () => {
@@ -1007,20 +1110,39 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       const statusMap: Record<string, any> = {}
       modelsToSave.forEach((m) => {
         const item = cardModelStatus[m]
-        statusMap[m] = {
-          available: item ? item.enabled : true,
-          latency_ms: item?.latency,
-          error: item?.error,
-          updated_at: Math.floor(Date.now() / 1000),
+        const prevSaved = prov.model_status?.[m]
+        if (item && !item.enabled) {
+          statusMap[m] = {
+            available: false,
+            latency_ms: item.latency,
+            error: item.error,
+            updated_at: Math.floor(Date.now() / 1000),
+          }
+        } else if (item && item.status === 'success') {
+          statusMap[m] = {
+            available: true,
+            latency_ms: item.latency,
+            updated_at: prevSaved?.updated_at || Math.floor(Date.now() / 1000),
+          }
+        } else if (prevSaved && prevSaved.available) {
+          statusMap[m] = prevSaved
         }
+        // Leave untested (idle) models absent from model_status so they are not
+        // falsely marked verified and admitted into the auto pool without probing.
       })
-      await api.saveProviderModelsStatus({
+      const saveRes = await api.saveProviderModelsStatus({
         provider: prov.name,
         models: modelsToSave,
         model_status: statusMap,
       })
+      clearRowTestResult(prov.name)
       await loadConfigData()
-      showToast(t('providers.toast_save_status_ok', { name: prov.name }), 'success')
+      showToast(
+        saveRes?.provider_disabled
+          ? t('providers.toast_save_status_disabled', { name: prov.name })
+          : t('providers.toast_save_status_ok', { name: prov.name }),
+        saveRes?.provider_disabled ? 'info' : 'success'
+      )
     } catch (err: any) {
       showToast(t('providers.toast_save_failed', { error: err.message || err }), 'error')
     } finally {
@@ -1258,15 +1380,18 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
 
   useEffect(() => {
     if (openEditNonce && openEditNonce > 0) {
+      // Wait for rawConfig to finish loading before opening the editor; otherwise
+      // handleOpenEdit falls back to blank defaults and could overwrite base_url/models.
+      if (!rawConfig) return
       // Close the drawer first: two modal dialogs mounting in the same
       // commit stack in tree order, and the drawer would end up above the
       // edit form, leaving it unclickable. One modal at a time.
-      const targetId = selectedIdRef.current
+      const targetId = selectedIdRef.current || initialSelectedId || ''
       setSelectedId('')
       handleOpenEdit(targetId || undefined)
       onEditNonceConsumed?.()
     }
-  }, [openEditNonce, onEditNonceConsumed])
+  }, [openEditNonce, rawConfig, initialSelectedId, onEditNonceConsumed])
 
   const handleOpenAddSameType = (sourceId: string) => {
     cancelModalBatchProbe()
@@ -1654,6 +1779,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
 
   const handleSetPrimaryProvider = async (providerName: string) => {
     if (isSaving) return
+    const target = providers.find((item) => item.id === providerName)
+    if (target && target.hasCredentials === false) {
+      showToast(t('providers.toast_need_api_key_before_enable'), 'info')
+      handleOpenEdit(providerName)
+      return
+    }
     setIsSaving(true)
     try {
       const current = (await api.getConfig()).config
@@ -1807,7 +1938,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         resolvedApiUrl = 'https://api.openai.com/v1'
       }
 
-      const isLocalEndpoint = isLocalNoAuthEndpoint(resolvedApiUrl)
+      const isLocalEndpoint = !isGcp && !isAiStudioProviderType(p.type) && isLocalNoAuthEndpoint(resolvedApiUrl)
       const hasCredentials = isGcp
         ? effectiveAuth === 'credentials_json'
           ? Boolean((p.credentials_json || '').trim())
@@ -1840,7 +1971,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             : t('providers.auth_method_missing_key')
 
       const activeRank = activeList.indexOf(p.name)
-      const isEnabled = rawConfig.active_providers == null ? true : activeRank !== -1
+      const isEnabled = hasCredentials && (rawConfig.active_providers == null ? true : activeRank !== -1)
 
       const statusEntries = p.model_status ? Object.values(p.model_status) : []
       const nonDeprecatedStatusEntries = statusEntries.filter(
@@ -1918,16 +2049,24 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     const target = targetId || selectedProvider?.id
     if (!target || connectionTests[target]?.busy) return
     setSelectedId(target)
+    if (!cardBatchTesting) {
+      setCardBatchProgress(null)
+    }
     setConnectionTests(prev => ({ ...prev, [target]: { busy: true, message: '' } }))
+    setRowTestResults(prev => ({ ...prev, [target]: { status: 'testing' } }))
     let message: string
     let ok = false
+    let latencyMs: number | undefined
+    let failErr: string | undefined
     try {
       const res = await api.testProvider(target)
       ok = res.status === 'healthy' && !res.error
+      latencyMs = res.latency_ms
+      failErr = res.error || res.status || 'Error'
       const modelTag = res.model ? ` (${res.model})` : ''
       message = ok
         ? `${t('providers.test_success')}${modelTag}: ${res.latency_ms}ms`
-        : `${t('providers.test_failed')}${modelTag}: ${res.error || res.status || 'Error'}`
+        : `${t('providers.test_failed')}${modelTag}: ${failErr}`
       if (res.model) {
         applyLocalModelProbeStatus(target, res.model, {
           available: ok,
@@ -1951,14 +2090,23 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           })
         }
       }
+      if (res.provider_disabled) {
+        applyLocalProviderDisabled(target)
+        showToast(t('providers.toast_auto_disabled_zero_models', { name: target }), 'info')
+      }
       if (!ok) {
         // Refresh full config if server marked intermediate 404 candidates unavailable before final result.
         void loadConfigData()
       }
     } catch (err: any) {
-      message = `${t('providers.test_failed')}: ${err.message || 'Timeout'}`
+      failErr = err.message || 'Timeout'
+      message = `${t('providers.test_failed')}: ${failErr}`
     }
     setConnectionTests(prev => ({ ...prev, [target]: { busy: false, message, ok } }))
+    setRowTestResults(prev => ({
+      ...prev,
+      [target]: ok ? { status: 'ok', latencyMs } : { status: 'fail', error: failErr },
+    }))
   }
 
   const handleBulkTestProviders = async (targetIds: string[]) => {
@@ -1986,6 +2134,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             setRowTestResults((prev) => ({ ...prev, [id]: { status: 'ok', latencyMs: res.latency_ms } }))
           } else {
             failCount++
+            if (res.provider_disabled) {
+              applyLocalProviderDisabled(id)
+            }
             setRowTestResults((prev) => ({
               ...prev,
               [id]: { status: 'fail', error: res.error || res.status || 'Error' },
@@ -2204,13 +2355,32 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         return Object.keys(merged).length > 0 ? merged : undefined
       }
 
+      const isAiStudioForm = isAiStudioProviderType(formType)
       if (modalMode === 'edit') {
         const targetExisting = (current.providers || []).find((p) => p.name === formName.trim())
-        if (!isCredsMode && !formApiKey.trim() && !(targetExisting?.api_key || '').trim()) {
+        const isLocalEditEndpoint = !isVertex && !isAiStudioForm && isLocalNoAuthEndpoint(formBaseURL.trim())
+        if (!isCredsMode && !isLocalEditEndpoint && !formApiKey.trim() && !(targetExisting?.api_key || '').trim()) {
           showToast(t('providers.toast_api_key_required'), 'error')
           setIsSaving(false)
           return
         }
+
+        const targetLowerName = (targetExisting?.name || '').trim().toLowerCase()
+        const targetIsVertex = targetExisting
+          ? isVertexProviderType(targetExisting.type) || targetLowerName === 'gcp' || targetLowerName.startsWith('gcp-')
+          : false
+        const targetIsAiStudio = targetExisting ? isAiStudioProviderType(targetExisting.type) : false
+        const hadCredsBefore = targetExisting
+          ? targetIsVertex
+            ? inferProviderAuthType(targetExisting) === 'credentials_json'
+              ? Boolean((targetExisting.credentials_json || '').trim())
+              : Boolean((targetExisting.api_key || '').trim())
+            : (!targetIsAiStudio && isLocalNoAuthEndpoint(targetExisting.base_url || '')) || Boolean((targetExisting.api_key || '').trim())
+          : false
+
+        const mergedEditStatus = buildMergedModelStatus(targetExisting?.model_status)
+        const finalEditModels = modelList.length > 0 ? modelList : (targetExisting?.models || [])
+        const zeroAvailAfterEdit = hasZeroAvailableModelsAfterTest(finalEditModels, mergedEditStatus)
 
         const updatedProviders = (current.providers || []).map((p) => {
           if (p.name === formName.trim()) {
@@ -2225,24 +2395,41 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
               api_key: isCredsMode ? '' : (formApiKey.trim() ? formApiKey.trim() : p.api_key),
               credentials_json: isCredsMode ? credsTrimmed : undefined,
               models: modelList.length > 0 ? modelList : p.models,
-              model_status: buildMergedModelStatus(p.model_status),
+              model_status: mergedEditStatus,
             }
           }
           return p
         })
 
+        const hasCredsAfter = isCredsMode
+          ? Boolean(credsTrimmed)
+          : isLocalEditEndpoint || Boolean(formApiKey.trim() || (targetExisting?.api_key || '').trim())
+
+        // Auto-enable when transitioning from unconfigured (no credentials) to configured,
+        // while preserving manual disabled state on already-configured providers;
+        // if all tested models are unavailable, disable the provider directly.
+        const baseActive = getEffectiveActiveList(current)
+        const updatedActive = zeroAvailAfterEdit
+          ? baseActive.filter((n) => n.toLowerCase() !== formName.trim().toLowerCase())
+          : !hadCredsBefore && hasCredsAfter && !baseActive.includes(formName.trim())
+            ? [...baseActive, formName.trim()]
+            : current.active_providers
+
         const newConfig: GatewayConfig = {
           ...current,
-          providers: updatedProviders
+          providers: updatedProviders,
+          ...(updatedActive !== undefined ? { active_providers: updatedActive } : {}),
         }
 
         await api.saveConfig(newConfig)
+        clearRowTestResult(formName.trim())
         await loadConfigData()
         setNewModelInput('')
         setIsAddModalOpen(false)
         showToast(t('providers.toast_update_success', { name: formName.trim() }), 'success')
       } else {
-        if (!isCredsMode && !formApiKey.trim()) {
+        const isLocalAddEndpoint = !isVertex && !isAiStudioForm && isLocalNoAuthEndpoint(formBaseURL.trim())
+        if (!isCredsMode && !isLocalAddEndpoint && !formApiKey.trim()) {
           showToast(t('providers.toast_api_key_required'), 'error')
           setIsSaving(false)
           return
@@ -2255,6 +2442,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           return
         }
 
+        const mergedAddStatus = buildMergedModelStatus(undefined)
+        const finalAddModels = modelList.length > 0 ? modelList : ['default-model']
+        const zeroAvailOnAdd = hasZeroAvailableModelsAfterTest(finalAddModels, mergedAddStatus)
         const newProvider: ProviderConfig = {
           name: formName.trim(),
           ...(formLabel.trim() ? { label: formLabel.trim() } : {}),
@@ -2265,15 +2455,17 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           ...(isVertex && formLocation.trim() ? { location: formLocation.trim() } : {}),
           api_key: isCredsMode ? '' : formApiKey.trim(),
           ...(isCredsMode ? { credentials_json: credsTrimmed } : {}),
-          models: modelList.length > 0 ? modelList : ['default-model'],
-          model_status: buildMergedModelStatus(undefined),
+          models: finalAddModels,
+          model_status: mergedAddStatus,
         }
 
         const updatedProviders = [...(current.providers || []), newProvider]
         const baseActive = getEffectiveActiveList(current)
-        const updatedActive = baseActive.includes(newProvider.name)
-          ? baseActive
-          : [...baseActive, newProvider.name]
+        const updatedActive = zeroAvailOnAdd
+          ? baseActive.filter((n) => n.toLowerCase() !== newProvider.name.toLowerCase())
+          : baseActive.includes(newProvider.name)
+            ? baseActive
+            : [...baseActive, newProvider.name]
 
         const newConfig: GatewayConfig = {
           ...current,
@@ -2282,6 +2474,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         }
 
         await api.saveConfig(newConfig)
+        clearRowTestResult(formName.trim())
         await loadConfigData()
         setSelectedId(newProvider.name)
         setNewModelInput('')
@@ -2330,29 +2523,70 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       {(() => {
         const isCloud = (p: ProviderItem) =>
           p.source === 'freellm_vault' || p.source === 'freellm_curated'
+        const isProviderAvailable = (p: ProviderItem) => {
+          if (p.hasCredentials === false || !p.enabled) return false
+          const live = rowTestResults[p.id]
+          if (live?.status === 'fail') return false
+          if (live?.status === 'ok') return true
+          return p.status !== 'error'
+        }
         const cloudCount = providers.filter(isCloud).length
         const localCount = providers.length - cloudCount
         const prioNum = (v?: string | number) => {
           const m = String(v ?? '').match(/\d+/)
           return m ? Number(m[0]) : 9999
         }
-        const visibleProviders = providers
+        const sourceProviders = providers.filter((p) => {
+          if (sourceFilter === 'cloud') return isCloud(p)
+          if (sourceFilter === 'local') return !isCloud(p)
+          return true
+        })
+        const availableCount = sourceProviders.filter(isProviderAvailable).length
+        const unavailableCount = sourceProviders.length - availableCount
+        const visibleProviders = sourceProviders
           .filter((p) => {
-            if (sourceFilter === 'cloud') return isCloud(p)
-            if (sourceFilter === 'local') return !isCloud(p)
+            if (availabilityFilter === 'available') return isProviderAvailable(p)
+            if (availabilityFilter === 'unavailable') return !isProviderAvailable(p)
             return true
           })
           .sort((a, b) => {
-            const aEnabled = a.enabled ? 1 : 0
-            const bEnabled = b.enabled ? 1 : 0
-            if (aEnabled !== bEnabled) return bEnabled - aEnabled
-            if (a.enabled && b.enabled) {
-              return prioNum(a.priority) - prioNum(b.priority)
+            if (sortMode === 'priority') {
+              const aEnabled = a.enabled ? 1 : 0
+              const bEnabled = b.enabled ? 1 : 0
+              if (aEnabled !== bEnabled) return bEnabled - aEnabled
+              if (a.enabled && b.enabled) {
+                return prioNum(a.priority) - prioNum(b.priority)
+              }
+              const aHasCred = a.hasCredentials !== false ? 1 : 0
+              const bHasCred = b.hasCredentials !== false ? 1 : 0
+              if (aHasCred !== bHasCred) return bHasCred - aHasCred
             }
-            const aHasCred = a.hasCredentials !== false ? 1 : 0
-            const bHasCred = b.hasCredentials !== false ? 1 : 0
-            return bHasCred - aHasCred
+            const nameCmp = (a.name || a.id).localeCompare(b.name || b.id, undefined, {
+              sensitivity: 'base',
+              numeric: true,
+            })
+            return nameCmp !== 0 ? nameCmp : a.id.localeCompare(b.id)
           })
+        const availabilityTabs: Array<{
+          key: 'all' | 'available' | 'unavailable'
+          label: string
+          count: number
+          dotClass?: string
+        }> = [
+          { key: 'all', label: t('providers.filter_all'), count: sourceProviders.length },
+          {
+            key: 'available',
+            label: t('providers.filter_available'),
+            count: availableCount,
+            dotClass: 'bg-emerald-500',
+          },
+          {
+            key: 'unavailable',
+            label: t('providers.filter_unavailable'),
+            count: unavailableCount,
+            dotClass: 'bg-rose-400',
+          },
+        ]
         const visibleIds = visibleProviders.map((p) => p.id)
         const testableVisibleIds = visibleProviders
           .filter((p) => p.hasCredentials !== false)
@@ -2535,7 +2769,68 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             </div>
 
             <div className="bg-panel rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-              <div className="overflow-auto max-h-[calc(100vh-124px)]">
+              {providers.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-slate-100 bg-slate-50/60">
+                  <div
+                    role="tablist"
+                    aria-label={t('providers.filter_availability_label')}
+                    className="inline-flex items-center gap-1"
+                  >
+                    {availabilityTabs.map((tab) => {
+                      const active = availabilityFilter === tab.key
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setAvailabilityFilter(tab.key)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer border ${
+                            active
+                              ? 'bg-panel text-label-slate-900 border-slate-200/90 shadow-2xs font-semibold'
+                              : 'border-transparent text-label-slate-500 hover:text-label-slate-800 hover:bg-panel/60'
+                          }`}
+                        >
+                          {tab.dotClass && <span className={`w-1.5 h-1.5 rounded-full ${tab.dotClass}`} />}
+                          <span>{tab.label}</span>
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.2 rounded-md ${
+                              active ? 'bg-slate-100 text-label-slate-700' : 'text-label-slate-400'
+                            }`}
+                          >
+                            {tab.count}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div className="inline-flex items-center gap-1.5 text-[11px] text-label-slate-500">
+                    <ArrowUpDown className="w-3 h-3 text-label-slate-400 shrink-0" />
+                    <span className="sr-only">{t('providers.sort_label')}</span>
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100/90 border border-slate-200/70">
+                      {(['name', 'priority'] as const).map((mode) => {
+                        const active = sortMode === mode
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setSortMode(mode)}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                              active
+                                ? 'bg-panel text-label-slate-900 shadow-2xs font-semibold'
+                                : 'text-label-slate-500 hover:text-label-slate-800'
+                            }`}
+                          >
+                            {mode === 'name' ? t('providers.sort_name') : t('providers.sort_priority')}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="overflow-auto max-h-[calc(100vh-168px)]">
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_rgb(241,245,249)]">
                     <tr className="text-[11px] text-label-slate-400 font-medium whitespace-nowrap">
@@ -2624,7 +2919,10 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                           <div>{t('providers.empty_filtered')}</div>
                           <button
                             type="button"
-                            onClick={() => setSourceFilter('all')}
+                            onClick={() => {
+                              setSourceFilter('all')
+                              setAvailabilityFilter('all')
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-label-slate-600 transition-colors cursor-pointer"
                           >
                             {t('providers.filter_all')}
@@ -2723,12 +3021,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                                 >
                                   <input
                                     type="checkbox"
-                                    checked={p.enabled !== false}
+                                    checked={p.hasCredentials !== false && p.enabled !== false}
                                     disabled={isSaving}
                                     onChange={(e) => handleToggleProviderEnabled(p.id, e.target.checked)}
                                     className="sr-only peer"
                                   />
-                                  <div className="w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500"></div>
+                                  <div className={`w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500 ${p.hasCredentials === false ? 'opacity-50' : ''}`}></div>
                                 </label>
                                 {p.hasCredentials === false && (
                                   <button
@@ -2736,7 +3034,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                                     onClick={() => handleOpenEdit(p.id)}
                                     className="px-1.5 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-label-amber-700 border border-amber-200/80 text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap"
                                   >
-                                    {p.isGcp ? t('providers.missing_credentials_warning') : t('providers.badge_missing_key')}
+                                    {p.isGcp ? t('providers.badge_configure_credentials') : t('providers.badge_missing_key')}
                                   </button>
                                 )}
                               </div>
@@ -2899,7 +3197,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   <Plus className="w-3.5 h-3.5 text-label-violet-500" />
                   <span>{t('providers.menu_add_same_type')}</span>
                 </button>
-                {menuProv.priority !== 'P1' && (
+                {menuProv.priority !== 'P1' && menuProv.hasCredentials !== false && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3007,12 +3305,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 >
                   <input
                     type="checkbox"
-                    checked={selectedProvider.enabled !== false}
+                    checked={selectedProvider.hasCredentials !== false && selectedProvider.enabled !== false}
                     disabled={isSaving}
                     onChange={(e) => handleToggleProviderEnabled(selectedProvider.id, e.target.checked)}
                     className="sr-only peer"
                   />
-                  <div className="w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500"></div>
+                  <div className={`w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500 ${selectedProvider.hasCredentials === false ? 'opacity-50' : ''}`}></div>
                 </label>
                 <button
                   onClick={() => handleOpenEdit(selectedProvider.id)}
@@ -3074,7 +3372,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             <div className="flex items-center gap-4 border-b border-slate-100 text-xs font-medium text-label-slate-500 pb-2">
               <button
                 onClick={() => setActiveTab('overview')}
-                className={`pb-1 transition-colors ${activeTab === 'overview'
+                className={`pb-1 transition-colors cursor-pointer ${activeTab === 'overview'
                   ? 'text-label-violet-600 font-bold border-b-2 border-violet-600'
                   : 'hover:text-label-slate-800'
                   }`}
@@ -3082,17 +3380,8 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 {t('providers.tab_overview')}
               </button>
               <button
-                onClick={() => setActiveTab('models')}
-                className={`pb-1 transition-colors ${activeTab === 'models'
-                  ? 'text-label-violet-600 font-bold border-b-2 border-violet-600'
-                  : 'hover:text-label-slate-800'
-                  }`}
-              >
-                {t('providers.tab_models')} ({selectedProvider.modelsCount})
-              </button>
-              <button
                 onClick={() => setActiveTab('logs')}
-                className={`pb-1 transition-colors ${activeTab === 'logs'
+                className={`pb-1 transition-colors cursor-pointer ${activeTab === 'logs'
                   ? 'text-label-violet-600 font-bold border-b-2 border-violet-600'
                   : 'hover:text-label-slate-800'
                   }`}
@@ -3102,7 +3391,8 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             </div>
 
             {activeTab === 'overview' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-y-3.5 gap-x-8 text-xs pt-1">
+              <div className="space-y-5 pt-1">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-y-3.5 gap-x-8 text-xs">
                 <div className="flex items-center justify-between py-1 border-b border-slate-50">
                   <span className="text-label-slate-400 font-medium">{t('providers.lbl_type')}</span>
                   <span className="font-semibold text-label-slate-800">{selectedProvider.name.split(' (')[0]}</span>
@@ -3181,10 +3471,49 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   </span>
                 </div>
               </div>
-            )}
 
-            {activeTab === 'models' && (
-              <div className="space-y-4 pt-1 text-xs">
+              <div className="space-y-4 pt-4 border-t border-slate-100 text-xs">
+                {(() => {
+                  const verifiedChatCount = cardModelData.chat.filter(
+                    (m) => cardModelStatus[m]?.status === 'success' && cardModelStatus[m]?.enabled
+                  ).length
+                  const totalChatCount = cardModelData.chat.length
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-xs font-bold text-label-slate-900">
+                          {t('providers.tab_models')}
+                        </h4>
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-label-slate-600 font-mono text-[10px] font-semibold">
+                          {selectedProvider.modelsCount}
+                        </span>
+                      </div>
+                      {totalChatCount > 0 && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium border ${
+                            verifiedChatCount > 0 && selectedProvider.enabled
+                              ? 'bg-emerald-50 text-label-emerald-700 border-emerald-200/80'
+                              : 'bg-amber-50 text-label-amber-800 border-amber-200/80'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              verifiedChatCount > 0 && selectedProvider.enabled ? 'bg-emerald-500' : 'bg-amber-500'
+                            }`}
+                          />
+                          <span>
+                            {verifiedChatCount > 0
+                              ? t('providers.badge_auto_pool_verified', {
+                                  verified: verifiedChatCount,
+                                  total: totalChatCount,
+                                })
+                              : t('providers.badge_auto_pool_unverified', { total: totalChatCount })}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )
+                })()}
                 <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-100">
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="flex items-center gap-1 bg-slate-100/80 p-0.5 rounded-xl border border-slate-200/60">
@@ -3312,18 +3641,27 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl border border-slate-200/80 shadow-2xs shrink-0">
+                    {(() => {
+                      const availCount = cardBatchTesting && cardBatchProgress ? cardBatchProgress.available : cardModelData.available.length
+                      return (
                       <button
                         type="button"
                         onClick={() => setCardStatusFilter('available')}
                         className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap active:scale-95 ${cardStatusFilter === 'available'
-                          ? 'bg-emerald-600 text-white ring-2 ring-emerald-500/40 shadow-xs'
-                          : 'bg-emerald-50 text-label-emerald-700 hover:bg-emerald-100 border border-emerald-200/60'
+                          ? availCount > 0
+                            ? 'bg-emerald-600 text-white ring-2 ring-emerald-500/40 shadow-xs'
+                            : 'bg-slate-600 text-white ring-2 ring-slate-400/40 shadow-xs'
+                          : availCount > 0
+                            ? 'bg-emerald-50 text-label-emerald-700 hover:bg-emerald-100 border border-emerald-200/60'
+                            : 'bg-slate-100 text-label-slate-500 hover:bg-slate-200 border border-slate-200/70'
                           }`}
                         title={t('providers.tip_filter_avail')}
                       >
                         <Check className="w-3 h-3 stroke-[3]" />
-                        <span>{cardBatchTesting && cardBatchProgress ? cardBatchProgress.available : cardModelData.available.length}</span>
+                        <span>{availCount}</span>
                       </button>
+                      )
+                    })()}
 
                       <button
                         type="button"
@@ -3529,6 +3867,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                     })}
                   </div>
                 )}
+              </div>
               </div>
             )}
 

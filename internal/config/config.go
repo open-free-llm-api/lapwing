@@ -36,7 +36,7 @@ type Config struct {
 	AutoFallback     *bool            `json:"auto_fallback,omitempty" toml:"auto_fallback,omitempty"`
 	LogRetentionDays *int             `json:"log_retention_days,omitempty" toml:"log_retention_days,omitempty"`
 	VerboseLogging   bool             `json:"verbose_logging" toml:"verbose_logging"`
-	LaunchAtLogin    bool             `json:"launch_at_login" toml:"launch_at_login"`
+	LaunchAtLogin    *bool            `json:"launch_at_login,omitempty" toml:"launch_at_login,omitempty"`
 	MinimizeToTray   *bool            `json:"minimize_to_tray,omitempty" toml:"minimize_to_tray,omitempty"`
 	TelemetryEnabled *bool            `json:"telemetry_enabled,omitempty" toml:"telemetry_enabled,omitempty"`
 	SetupCompleted   bool             `json:"setup_completed" toml:"setup_completed"` // first-run setup finished; travels with backups so a restored install counts as an existing user
@@ -62,9 +62,13 @@ func (c *Config) EffectiveLogRetentionDays() int {
 	return *c.LogRetentionDays
 }
 
+// EffectiveFallbackModel returns the explicitly preferred fallback model
+// (legacy fallback_model if configured, otherwise a concrete default_model).
+// Returns "" when relying on auto routing so unknown-model fallbacks pick from
+// the live auto pool instead of hardcoding a specific vendor model.
 func (c *Config) EffectiveFallbackModel() string {
 	if c == nil {
-		return "gemini-3.8-flash"
+		return ""
 	}
 	if fb := strings.TrimSpace(c.FallbackModel); fb != "" && !strings.EqualFold(fb, "auto") {
 		return fb
@@ -72,7 +76,7 @@ func (c *Config) EffectiveFallbackModel() string {
 	if dm := strings.TrimSpace(c.DefaultModel); dm != "" && !strings.EqualFold(dm, "auto") {
 		return dm
 	}
-	return "gemini-3.8-flash"
+	return ""
 }
 
 func (c *Config) IsAutoFallbackEnabled() bool {
@@ -80,6 +84,13 @@ func (c *Config) IsAutoFallbackEnabled() bool {
 		return true
 	}
 	return *c.AutoFallback
+}
+
+func (c *Config) IsLaunchAtLoginEnabled() bool {
+	if c == nil || c.LaunchAtLogin == nil {
+		return true
+	}
+	return *c.LaunchAtLogin
 }
 
 func (c *Config) IsMinimizeToTrayEnabled() bool {
@@ -109,6 +120,10 @@ func (c *Config) Clone() *Config {
 	if c.LogRetentionDays != nil {
 		v := *c.LogRetentionDays
 		cp.LogRetentionDays = &v
+	}
+	if c.LaunchAtLogin != nil {
+		v := *c.LaunchAtLogin
+		cp.LaunchAtLogin = &v
 	}
 	if c.MinimizeToTray != nil {
 		v := *c.MinimizeToTray
@@ -225,6 +240,142 @@ func (p ProviderConfig) EffectiveAuthType() string {
 		return "credentials_json"
 	}
 	return "api_key"
+}
+
+// IsLocalNoAuthEndpoint reports whether rawURL explicitly points to a local
+// loopback / LAN-less runtime (e.g. Ollama, LM Studio, vLLM) that may
+// legitimately serve requests without an API key.
+func IsLocalNoAuthEndpoint(rawURL string) bool {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "localhost" ||
+		host == "127.0.0.1" ||
+		host == "0.0.0.0" ||
+		host == "::1" ||
+		host == "host.docker.internal" ||
+		strings.HasSuffix(host, ".local")
+}
+
+// HasRequiredCredentials reports whether the provider has the credentials
+// needed to be enabled and serve requests. Providers without required
+// credentials (such as seeded placeholders or keyless curated imports)
+// must never be active. Local loopback endpoints on non-GCP/non-AI-Studio
+// providers are allowed without an API key.
+func (p ProviderConfig) HasRequiredCredentials() bool {
+	typ := strings.ToLower(strings.TrimSpace(p.Type))
+	name := strings.ToLower(strings.TrimSpace(p.Name))
+	isVertex := typ == "gcp_vertex_ai" || typ == "vertex_ai" || typ == "gcp" || name == "gcp" || strings.HasPrefix(name, "gcp-")
+	if isVertex {
+		if p.EffectiveAuthType() == "credentials_json" {
+			return strings.TrimSpace(p.CredentialsJSON) != ""
+		}
+		return strings.TrimSpace(p.APIKey) != ""
+	}
+	if strings.TrimSpace(p.APIKey) != "" || strings.TrimSpace(p.CredentialsJSON) != "" {
+		return true
+	}
+	if typ == "google_ai_studio" || typ == "ai_studio" {
+		return false
+	}
+	return IsLocalNoAuthEndpoint(p.BaseURL)
+}
+
+// SanitizeActiveProviders removes any provider lacking required credentials
+// from ActiveProviders. When ActiveProviders is nil (all implicitly active)
+// and at least one provider lacks credentials, it materializes an explicit
+// slice containing only credentialed providers. Returns true if changed.
+func (c *Config) SanitizeActiveProviders() bool {
+	if c == nil {
+		return false
+	}
+	byName := make(map[string]ProviderConfig, len(c.Providers))
+	for _, p := range c.Providers {
+		byName[p.Name] = p
+	}
+	if c.ActiveProviders == nil {
+		hasUnconfigured := false
+		for _, p := range c.Providers {
+			if !p.HasRequiredCredentials() {
+				hasUnconfigured = true
+				break
+			}
+		}
+		if !hasUnconfigured {
+			return false
+		}
+		filtered := make([]string, 0, len(c.Providers))
+		for _, p := range c.Providers {
+			if p.HasRequiredCredentials() {
+				filtered = append(filtered, p.Name)
+			}
+		}
+		c.ActiveProviders = filtered
+		return true
+	}
+	changed := false
+	filtered := make([]string, 0, len(c.ActiveProviders))
+	for _, name := range c.ActiveProviders {
+		p, exists := byName[name]
+		if exists && !p.HasRequiredCredentials() {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, name)
+	}
+	if changed {
+		c.ActiveProviders = filtered
+	}
+	return changed
+}
+
+// DeactivateProvider removes providerName from ActiveProviders. When ActiveProviders
+// is nil (all implicitly active), it materializes an explicit slice containing all
+// other credentialed providers. Returns true if the provider was active and removed.
+func (c *Config) DeactivateProvider(providerName string) bool {
+	if c == nil || strings.TrimSpace(providerName) == "" {
+		return false
+	}
+	if c.ActiveProviders == nil {
+		matched := false
+		filtered := make([]string, 0, len(c.Providers))
+		for _, p := range c.Providers {
+			if strings.EqualFold(p.Name, providerName) {
+				matched = true
+				continue
+			}
+			if p.HasRequiredCredentials() {
+				filtered = append(filtered, p.Name)
+			}
+		}
+		if !matched {
+			return false
+		}
+		c.ActiveProviders = filtered
+		return true
+	}
+	changed := false
+	filtered := make([]string, 0, len(c.ActiveProviders))
+	for _, name := range c.ActiveProviders {
+		if strings.EqualFold(name, providerName) {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, name)
+	}
+	if changed {
+		c.ActiveProviders = filtered
+	}
+	return changed
 }
 
 type ModelHealth struct {
@@ -411,6 +562,7 @@ func LoadConfig(path string) (*Config, error) {
 		AffinityPolicy:  "sticky",
 		AllowLAN:        os.Getenv("ALLOW_LAN") == "true",
 		AutoFallback:     BoolPtr(true),
+		LaunchAtLogin:    BoolPtr(true),
 		MinimizeToTray:   BoolPtr(true),
 		TelemetryEnabled: BoolPtr(true),
 		Providers: []ProviderConfig{
@@ -525,8 +677,8 @@ func mergeConfig(dst *Config, src Config, rawMaps ...map[string]interface{}) {
 	if hasRawKey(raw, "setup_completed") {
 		dst.SetupCompleted = src.SetupCompleted
 	}
-	if hasRawKey(raw, "launch_at_login") {
-		dst.LaunchAtLogin = src.LaunchAtLogin
+	if src.LaunchAtLogin != nil {
+		dst.LaunchAtLogin = BoolPtr(*src.LaunchAtLogin)
 	}
 	if src.MinimizeToTray != nil {
 		dst.MinimizeToTray = BoolPtr(*src.MinimizeToTray)

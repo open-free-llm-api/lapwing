@@ -524,3 +524,86 @@ func TestProviderTestFallsBackOnModel404AndPrefersVerified(t *testing.T) {
 		t.Fatalf("expected verified model preferred on next test, got %v", tried)
 	}
 }
+
+func TestProviderAutoDisabledWhenZeroAvailableModelsAfterProbeOrStatusSave(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "gateway.db")
+	metricsMgr, err := metrics.InitMetrics(dbPath)
+	if err != nil {
+		t.Fatalf("InitMetrics failed: %v", err)
+	}
+	defer metricsMgr.Close()
+
+	cfg := &config.Config{
+		DBPath:          dbPath,
+		ActiveProviders: []string{"modelscope", "backup"},
+		Providers: []config.ProviderConfig{
+			{
+				Name:    "modelscope",
+				Type:    "openai_chat",
+				BaseURL: "https://api-inference.modelscope.cn/v1",
+				APIKey:  "ms-demo-key",
+				Models:  []string{"chat-a", "chat-b", "Qwen/Qwen-Image"},
+			},
+			{
+				Name:    "backup",
+				Type:    "openai_chat",
+				BaseURL: "https://backup.example/v1",
+				APIKey:  "bk-demo-key",
+				Models:  []string{"good-model"},
+			},
+		},
+	}
+	if err := config.SaveSecretsAndProvidersToDB(metricsMgr.DB(), dbPath, cfg, false); err != nil {
+		t.Fatalf("seed sqlite failed: %v", err)
+	}
+
+	client := &http.Client{Transport: responseTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"email verification required"}}`)),
+		}, nil
+	})}
+	registry := adapter.NewRegistry()
+	s := NewServer(cfg, router.NewRouter(cfg, client, metricsMgr, registry), nil, client, registry, "")
+	s.AttachMetrics(metricsMgr)
+
+	// 1. Failing the first chat model while chat-b is still untested must NOT disable modelscope yet.
+	w1 := httptest.NewRecorder()
+	s.handleAPIModelTest(w1, httptest.NewRequest("POST", "/api/models/test", strings.NewReader(`{"provider":"modelscope","type":"openai_chat","model":"chat-a","persist":true}`)))
+	if w1.Code != http.StatusOK || !strings.Contains(w1.Body.String(), `"provider_disabled":false`) {
+		t.Fatalf("expected provider_disabled=false while chat-b untested, got %d: %s", w1.Code, w1.Body.String())
+	}
+	if len(s.GetConfig().ActiveProviders) != 2 {
+		t.Fatalf("expected modelscope to stay active before all chat models tested, got %v", s.GetConfig().ActiveProviders)
+	}
+
+	// 2. Failing the final chat model (chat-b) leaves 0 available chat models (Qwen/Qwen-Image is non-chat) -> auto-disable modelscope!
+	w2 := httptest.NewRecorder()
+	s.handleAPIModelTest(w2, httptest.NewRequest("POST", "/api/models/test", strings.NewReader(`{"provider":"modelscope","type":"openai_chat","model":"chat-b","persist":true}`)))
+	if w2.Code != http.StatusOK || !strings.Contains(w2.Body.String(), `"provider_disabled":true`) {
+		t.Fatalf("expected provider_disabled=true once all chat models failed, got %d: %s", w2.Code, w2.Body.String())
+	}
+	if got := strings.Join(s.GetConfig().ActiveProviders, ","); got != "backup" {
+		t.Fatalf("expected ActiveProviders=[backup] after auto-disable, got %v", s.GetConfig().ActiveProviders)
+	}
+
+	reloaded := &config.Config{DBPath: dbPath}
+	if err := config.LoadSecretsAndProvidersFromDB(metricsMgr.DB(), reloaded); err != nil {
+		t.Fatalf("reload sqlite failed: %v", err)
+	}
+	if got := strings.Join(reloaded.ActiveProviders, ","); got != "backup" {
+		t.Fatalf("expected auto-disabled ActiveProviders=[backup] persisted to SQLite, got %v", reloaded.ActiveProviders)
+	}
+
+	// 3. Marking all models unavailable via /api/providers/models/status also auto-disables backup.
+	wSave := httptest.NewRecorder()
+	s.handleAPIProviderModelsStatus(wSave, httptest.NewRequest("POST", "/api/providers/models/status", strings.NewReader(`{"provider":"backup","models":["good-model"],"model_status":{"good-model":{"available":false,"error":"HTTP 403"}}}`)))
+	if wSave.Code != http.StatusOK || !strings.Contains(wSave.Body.String(), `"provider_disabled":true`) {
+		t.Fatalf("expected models-status save to auto-disable backup, got %d: %s", wSave.Code, wSave.Body.String())
+	}
+	if len(s.GetConfig().ActiveProviders) != 0 {
+		t.Fatalf("expected empty ActiveProviders after backup disabled, got %v", s.GetConfig().ActiveProviders)
+	}
+}

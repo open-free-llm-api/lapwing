@@ -370,28 +370,56 @@ type pooledChoice struct {
 	Score    float64
 }
 
+// CountVerifiedAutoPool returns the count of active credentialed providers and
+// verified chat-capable models eligible for the smart auto pool.
+func CountVerifiedAutoPool(cfg *config.Config) (providers int, models int) {
+	if cfg == nil {
+		return 0, 0
+	}
+	providerByName := make(map[string]config.ProviderConfig, len(cfg.Providers))
+	for _, p := range cfg.Providers {
+		providerByName[p.Name] = p
+	}
+	for _, name := range effectiveActiveNames(cfg) {
+		p, ok := providerByName[name]
+		if !ok || providerMissingRequiredCredentials(p) {
+			continue
+		}
+		provCount := 0
+		for _, m := range p.Models {
+			trimmed := strings.TrimSpace(m)
+			if trimmed == "" || !isChatCapableModelName(trimmed) || !isModelVerifiedAvailableOnProvider(p, trimmed) {
+				continue
+			}
+			provCount++
+		}
+		if provCount > 0 {
+			providers++
+			models += provCount
+		}
+	}
+	return providers, models
+}
+
 func (r *Router) rankPoolChoices(cfg *config.Config, activeNames []string, providerByName map[string]config.ProviderConfig, defaultTarget string) []pooledChoice {
 	now := time.Now()
 	var choices []pooledChoice
 	defProv, defModel := splitExplicitProviderModel(cfg, defaultTarget)
-	if defModel == "" || strings.EqualFold(defModel, "auto") {
-		defModel = "gemini-3.8-flash"
+	if strings.EqualFold(defModel, "auto") {
+		defModel = ""
 	}
 
 	for _, name := range activeNames {
 		p, ok := providerByName[name]
-		if !ok {
+		if !ok || providerMissingRequiredCredentials(p) {
 			continue
 		}
 		var candModels []string
 		for _, m := range p.Models {
-			if !isChatCapableModelName(m) || isModelDisabledOnProvider(p, m) {
+			if !isChatCapableModelName(m) || !isModelVerifiedAvailableOnProvider(p, m) {
 				continue
 			}
 			candModels = append(candModels, m)
-		}
-		if len(candModels) == 0 && len(p.Models) == 0 {
-			candModels = append(candModels, defModel)
 		}
 		if len(candModels) == 0 {
 			continue
@@ -402,7 +430,7 @@ func (r *Router) rankPoolChoices(cfg *config.Config, activeNames []string, provi
 		for _, m := range candModels {
 			cd := r.pool.cooldownRemaining(p.Name, m, now)
 			lat := r.estimateProviderLatency(p, m)
-			isDef := strings.EqualFold(m, defModel) && (defProv == "" || p.Name == defProv)
+			isDef := defModel != "" && strings.EqualFold(m, defModel) && (defProv == "" || p.Name == defProv)
 			sc := r.pool.scoreMember(p, m, lat, isDef)
 			c := pooledChoice{
 				Provider: p,

@@ -350,3 +350,170 @@ func TestBackupEndToEndExportAndImportIntoFreshServer(t *testing.T) {
 		t.Fatalf("expected device settings updated, got port=%q proxy=%q", dstSrv.GetConfig().Port, dstSrv.GetConfig().ProxyURL)
 	}
 }
+
+func TestPostConfigPreservesSetupCompletedWhenOmitted(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("GATEWAY_DATA_DIR", tmpDir)
+
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	dbPath := filepath.Join(tmpDir, "gateway.db")
+	cfg := &config.Config{
+		Host:           "127.0.0.1",
+		Port:           "9401",
+		DBPath:         dbPath,
+		DefaultModel:   "gemini-2.5-flash",
+		SetupCompleted: true,
+		Providers: []config.ProviderConfig{
+			{Name: "p1", Type: "openai_chat", BaseURL: "https://example.com/v1", APIKey: "sk-test", Models: []string{"m1"}},
+		},
+		ActiveProviders: []string{"p1"},
+	}
+	if err := config.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	mgr, err := metrics.InitMetrics(dbPath)
+	if err != nil {
+		t.Fatalf("InitMetrics failed: %v", err)
+	}
+	defer mgr.Close()
+
+	srv := NewServer(cfg, router.NewRouter(cfg, http.DefaultClient, mgr, adapter.NewRegistry()), mgr, http.DefaultClient, nil, cfgPath)
+	handler := srv.Routes()
+
+	// Partial POST /api/config omitting setup_completed must preserve SetupCompleted=true.
+	w := postJSONLocal(t, handler, "/api/config", map[string]interface{}{
+		"verbose_logging": true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("partial POST /api/config failed: %d %s", w.Code, w.Body.String())
+	}
+	if !srv.GetConfig().SetupCompleted {
+		t.Fatal("partial POST /api/config wiped SetupCompleted to false in memory")
+	}
+	reloaded, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if !reloaded.SetupCompleted {
+		t.Fatal("partial POST /api/config wiped setup_completed to false in config.toml")
+	}
+}
+
+func TestPostConfigAndBackupImportStripKeylessActiveProviders(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("GATEWAY_DATA_DIR", tmpDir)
+
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	dbPath := filepath.Join(tmpDir, "gateway.db")
+	mgr, err := metrics.InitMetrics(dbPath)
+	if err != nil {
+		t.Fatalf("InitMetrics failed: %v", err)
+	}
+	defer mgr.Close()
+
+	cfg := &config.Config{
+		Host:            "127.0.0.1",
+		Port:            "9402",
+		DBPath:          dbPath,
+		DefaultModel:    "auto",
+		ActiveProviders: []string{},
+		Providers:       []config.ProviderConfig{},
+	}
+	srv := NewServer(cfg, router.NewRouter(cfg, http.DefaultClient, mgr, adapter.NewRegistry()), mgr, http.DefaultClient, nil, cfgPath)
+	handler := srv.Routes()
+
+	// 1. POST /api/config attempting to activate keyless gcp/aistudio/curated alongside keyed + local Ollama
+	//    must strip all keyless remote providers while keeping keyed and local loopback ones active.
+	w := postJSONLocal(t, handler, "/api/config", map[string]interface{}{
+		"active_providers": []string{"gcp", "aistudio", "nim-empty", "nim-keyed", "ollama"},
+		"providers": []map[string]interface{}{
+			{"name": "gcp", "type": "gcp_vertex_ai", "auth_type": "api_key", "models": []string{"gemini-2.5-flash"}},
+			{"name": "aistudio", "type": "google_ai_studio", "models": []string{"gemini-2.5-flash"}},
+			{"name": "nim-empty", "type": "openai_chat", "source": "freellm_curated", "base_url": "https://integrate.api.nvidia.com/v1", "models": []string{"meta/llama-3.3-70b-instruct"}},
+			{"name": "nim-keyed", "type": "openai_chat", "source": "freellm_curated", "base_url": "https://integrate.api.nvidia.com/v1", "api_key": "nvapi-valid", "models": []string{"meta/llama-3.3-70b-instruct"}},
+			{"name": "ollama", "type": "openai_chat", "base_url": "http://127.0.0.1:11434/v1", "models": []string{"qwen3:8b"}},
+		},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/config failed: %d %s", w.Code, w.Body.String())
+	}
+	gotActive := strings.Join(srv.GetConfig().ActiveProviders, ",")
+	if gotActive != "nim-keyed,ollama" {
+		t.Fatalf("expected active_providers=[nim-keyed ollama], got %v", srv.GetConfig().ActiveProviders)
+	}
+
+	// Verify SQLite SSOT persisted the sanitized active_providers list.
+	fromDB := &config.Config{}
+	if err := config.LoadSecretsAndProvidersFromDB(mgr.DB(), fromDB); err != nil {
+		t.Fatalf("LoadSecretsAndProvidersFromDB failed: %v", err)
+	}
+	if strings.Join(fromDB.ActiveProviders, ",") != "nim-keyed,ollama" {
+		t.Fatalf("SQLite active_providers not sanitized: %v", fromDB.ActiveProviders)
+	}
+
+	// 2. Export WITHOUT secrets (include_secrets=false) and import into a fresh server in replace mode:
+	//    nim-keyed loses its key in a secretless export, so only local ollama may remain active after import.
+	wExp := postJSONLocal(t, handler, "/api/backup/export", map[string]interface{}{
+		"include_secrets": false,
+	})
+	if wExp.Code != http.StatusOK {
+		t.Fatalf("secretless backup export failed: %d %s", wExp.Code, wExp.Body.String())
+	}
+	var expRes struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(wExp.Body.Bytes(), &expRes); err != nil {
+		t.Fatal(err)
+	}
+
+	dstDir := t.TempDir()
+	dstDBPath := filepath.Join(dstDir, "gateway.db")
+	dstMgr, err := metrics.InitMetrics(dstDBPath)
+	if err != nil {
+		t.Fatalf("dst InitMetrics failed: %v", err)
+	}
+	defer dstMgr.Close()
+	dstCfg := &config.Config{
+		Host:            "127.0.0.1",
+		Port:            "9403",
+		DBPath:          dstDBPath,
+		ActiveProviders: []string{},
+		Providers:       []config.ProviderConfig{},
+	}
+	dstSrv := NewServer(dstCfg, router.NewRouter(dstCfg, http.DefaultClient, dstMgr, adapter.NewRegistry()), dstMgr, http.DefaultClient, nil, filepath.Join(dstDir, "config.toml"))
+	wImp := postJSONLocal(t, dstSrv.Routes(), "/api/backup/import", map[string]interface{}{
+		"content":               expRes.Content,
+		"mode":                  "replace",
+		"apply_device_settings": false,
+	})
+	if wImp.Code != http.StatusOK {
+		t.Fatalf("secretless backup import failed: %d %s", wImp.Code, wImp.Body.String())
+	}
+	if got := strings.Join(dstSrv.GetConfig().ActiveProviders, ","); got != "ollama" {
+		t.Fatalf("expected only local ollama active after secretless backup import, got %v", dstSrv.GetConfig().ActiveProviders)
+	}
+
+	// 3. When all providers are manually disabled (non-nil empty ActiveProviders slice),
+	//    a partial POST /api/config omitting active_providers must keep them disabled
+	//    rather than resetting ActiveProviders to nil (all enabled).
+	wDisableAll := postJSONLocal(t, handler, "/api/config", map[string]interface{}{
+		"active_providers": []string{},
+	})
+	if wDisableAll.Code != http.StatusOK {
+		t.Fatalf("disable all providers failed: %d %s", wDisableAll.Code, wDisableAll.Body.String())
+	}
+	if cur := srv.GetConfig().ActiveProviders; cur == nil || len(cur) != 0 {
+		t.Fatalf("expected non-nil empty ActiveProviders after disabling all, got %#v", cur)
+	}
+	wPartial := postJSONLocal(t, handler, "/api/config", map[string]interface{}{
+		"verbose_logging": true,
+	})
+	if wPartial.Code != http.StatusOK {
+		t.Fatalf("partial POST /api/config failed: %d %s", wPartial.Code, wPartial.Body.String())
+	}
+	if cur := srv.GetConfig().ActiveProviders; cur == nil || len(cur) != 0 {
+		t.Fatalf("partial POST /api/config re-enabled manually disabled providers: %#v", cur)
+	}
+}

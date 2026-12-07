@@ -39,6 +39,8 @@ func (s *Server) EnqueueDeepLink(rawURL string) error {
 }
 
 func (s *Server) applyCloudConfigChange(nextCfg *config.Config) error {
+	// Never persist or route providers missing required credentials as active.
+	nextCfg.SanitizeActiveProviders()
 	if s.metrics != nil && s.metrics.DB() != nil {
 		if err := config.SaveSecretsAndProvidersToDB(s.metrics.DB(), nextCfg.DBPath, nextCfg, true); err != nil {
 			return err
@@ -376,15 +378,17 @@ func (s *Server) handleAPIDeepLinkConfirm(w http.ResponseWriter, r *http.Request
 		Models:   pending.Models,
 	}
 	nextCfg.Providers = append(nextCfg.Providers, newProv)
-	hasActive := false
-	for _, a := range nextCfg.ActiveProviders {
-		if strings.EqualFold(a, name) {
-			hasActive = true
-			break
+	if newProv.HasRequiredCredentials() && nextCfg.ActiveProviders != nil {
+		hasActive := false
+		for _, a := range nextCfg.ActiveProviders {
+			if strings.EqualFold(a, name) {
+				hasActive = true
+				break
+			}
 		}
-	}
-	if !hasActive {
-		nextCfg.ActiveProviders = append(nextCfg.ActiveProviders, name)
+		if !hasActive {
+			nextCfg.ActiveProviders = append(nextCfg.ActiveProviders, name)
+		}
 	}
 	importedName = name
 

@@ -173,6 +173,13 @@ func main() {
 		gateway.ShowDesktopError(startupLocale.StartupErrorTitle, errMsg)
 		log.Fatalf("[Desktop] gateway setup failed: %v", err)
 	}
+	if gw.Server != nil && gw.Server.GetConfig().IsLaunchAtLoginEnabled() {
+		if exe, err := os.Executable(); err == nil && !strings.Contains(exe, "go-build") {
+			if err := config.SyncLaunchAtLogin(true); err != nil {
+				log.Printf("[Desktop] launch-at-login startup sync warning: %v", err)
+			}
+		}
+	}
 
 	// Bind the TCP port synchronously before opening the WebView; reclaim an existing
 	// Lapwing instance or surface a native error dialog if a third-party process holds it.

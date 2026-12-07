@@ -84,7 +84,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   const [loading, setLoading] = useState(false)
   const [gatewayConfig, setGatewayConfig] = useState<GatewayConfig | null>(null)
   const [defaultModel, setDefaultModel] = useState<string>(propDefaultModel || '')
-  const [fallbackModel, setFallbackModel] = useState<string>('gemini-3.8-flash')
+  const [autoRouteAvailable, setAutoRouteAvailable] = useState<boolean>(true)
   const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
@@ -136,22 +136,6 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
     }
   }
 
-  const handleSetFallbackModel = async (modelId: string) => {
-    try {
-      const cfgRes = await api.getConfig()
-      const latestCfg = cfgRes?.config || gatewayConfig
-      if (latestCfg) {
-        const updated = { ...latestCfg, fallback_model: modelId }
-        await api.saveConfig(updated)
-        setGatewayConfig(updated)
-      }
-      setFallbackModel(modelId)
-      showToast(t('models.set_fallback_success', { model: modelId }), 'success')
-    } catch (err: any) {
-      showToast(err.message || t('models.err_set_default'), 'error')
-    }
-  }
-
   const loadModels = async () => {
     setLoading(true)
     try {
@@ -165,7 +149,6 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         if (cfgRes.config.default_model) {
           setDefaultModel(cfgRes.config.default_model)
         }
-        setFallbackModel(cfgRes.config.fallback_model || 'gemini-3.8-flash')
       }
 
       if (cfgRes?.config?.providers) {
@@ -173,6 +156,8 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
       }
 
       if (modelsRes && modelsRes.data) {
+        const autoEntry = modelsRes.data.find((item) => item.is_auto || item.id === 'auto')
+        setAutoRouteAvailable(autoEntry ? autoEntry.available !== false : false)
         const rows: ModelRowData[] = modelsRes.data
           .filter((item) => !item.is_auto)
           .map((item) => {
@@ -406,14 +391,6 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
             {defaultModel === 'auto' && (
               <span className="w-2 h-2 rounded-full bg-violet-600 animate-pulse shrink-0" title={t('settings.auto_mode_active')} />
             )}
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-panel border border-slate-200 shadow-xs text-xs">
-            <span className="text-label-slate-500 font-medium whitespace-nowrap">
-              {t('models.lbl_current_fallback')}:
-            </span>
-            <span className="font-mono font-semibold text-label-amber-700 whitespace-nowrap">
-              {fallbackModel || 'gemini-3.8-flash'}
-            </span>
           </div>
 
           <div className="relative">
@@ -692,10 +669,21 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                     {t('models.auto_row_desc')}
                   </td>
                   <td className="py-2.5 px-2.5 whitespace-nowrap">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-label-emerald-600 font-medium whitespace-nowrap">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                      {t('models.status_available')}
-                    </span>
+                    {autoRouteAvailable ? (
+                      <span className="inline-flex items-center gap-1.5 text-[11px] text-label-emerald-600 font-medium whitespace-nowrap">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                        {t('models.status_available')}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab?.('providers')}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-label-amber-700 hover:text-label-amber-900 font-medium whitespace-nowrap hover:underline cursor-pointer"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                        {t('models.status_auto_needs_probe')}
+                      </button>
+                    )}
                   </td>
                   <td className="py-2.5 px-4 text-right whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
@@ -774,11 +762,6 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-purple-100 text-label-purple-700 text-[10px] font-bold border border-purple-200 shadow-2xs whitespace-nowrap shrink-0">
                             <span className="w-1.5 h-1.5 rounded-full bg-purple-600 animate-pulse shrink-0"></span>
                             <span>{t('models.badge_default')}</span>
-                          </span>
-                        )}
-                        {m.id === fallbackModel && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 text-label-amber-700 text-[10px] font-bold border border-amber-200 shadow-2xs whitespace-nowrap shrink-0">
-                            <span>{t('models.badge_fallback')}</span>
                           </span>
                         )}
                       </div>
@@ -956,19 +939,6 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                 >
                   <Sparkles className="w-3.5 h-3.5 text-label-purple-500" />
                   <span>{t('models.set_default')}</span>
-                </button>
-              )}
-              {activeMenuModel.id !== fallbackModel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleSetFallbackModel(activeMenuModel.id)
-                    setOpenMenuId(null)
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-amber-50 hover:text-label-amber-700 font-medium transition-colors cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-label-amber-500" />
-                  <span>{t('models.set_fallback')}</span>
                 </button>
               )}
               <button

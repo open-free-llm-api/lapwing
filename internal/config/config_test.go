@@ -387,3 +387,135 @@ func TestTelemetryEnabledDefaultsCloneSaveLoadAndBackup(t *testing.T) {
 		t.Fatal("expected backup replace to preserve TelemetryEnabled=false")
 	}
 }
+
+func TestProviderHasRequiredCredentialsAndSanitizeActiveProviders(t *testing.T) {
+	cases := []struct {
+		name string
+		prov ProviderConfig
+		want bool
+	}{
+		{"empty gcp api_key", ProviderConfig{Name: "gcp", Type: "gcp_vertex_ai", AuthType: "api_key"}, false},
+		{"empty gcp credentials_json", ProviderConfig{Name: "gcp", Type: "gcp_vertex_ai", AuthType: "credentials_json"}, false},
+		{"gcp with api_key but credentials_json mode", ProviderConfig{Name: "gcp", Type: "gcp_vertex_ai", AuthType: "credentials_json", APIKey: "sk-1"}, false},
+		{"gcp with credentials_json", ProviderConfig{Name: "gcp", Type: "gcp_vertex_ai", AuthType: "credentials_json", CredentialsJSON: `{"type":"service_account"}`}, true},
+		{"gcp with api_key", ProviderConfig{Name: "gcp", Type: "gcp_vertex_ai", AuthType: "api_key", APIKey: "AIza-test"}, true},
+		{"empty aistudio", ProviderConfig{Name: "aistudio", Type: "google_ai_studio"}, false},
+		{"empty aistudio with localhost url still rejected", ProviderConfig{Name: "aistudio", Type: "google_ai_studio", BaseURL: "http://127.0.0.1:11434"}, false},
+		{"keyed aistudio", ProviderConfig{Name: "aistudio", Type: "google_ai_studio", APIKey: "AIza-test"}, true},
+		{"keyless remote openai", ProviderConfig{Name: "nim", Type: "openai_chat", Source: SourceFreeLLMCurated, BaseURL: "https://integrate.api.nvidia.com/v1"}, false},
+		{"keyed remote openai", ProviderConfig{Name: "nim", Type: "openai_chat", Source: SourceFreeLLMCurated, BaseURL: "https://integrate.api.nvidia.com/v1", APIKey: "nvapi-123"}, true},
+		{"local ollama 127.0.0.1 no auth", ProviderConfig{Name: "ollama", Type: "openai_chat", BaseURL: "http://127.0.0.1:11434/v1"}, true},
+		{"local lmstudio localhost no auth", ProviderConfig{Name: "lmstudio", Type: "openai_chat", BaseURL: "http://localhost:1234/v1"}, true},
+		{"local ipv6 loopback no auth", ProviderConfig{Name: "vllm", Type: "openai_chat", BaseURL: "http://[::1]:8000/v1"}, true},
+		{"local dot-local mdns no auth", ProviderConfig{Name: "macmini", Type: "openai_chat", BaseURL: "http://studio.local:11434/v1"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.prov.HasRequiredCredentials(); got != tc.want {
+				t.Fatalf("HasRequiredCredentials() = %v, want %v (prov=%+v)", got, tc.want, tc.prov)
+			}
+		})
+	}
+
+	// Explicit ActiveProviders strips keyless entries while preserving keyed and local loopback providers.
+	cfg := &Config{
+		ActiveProviders: []string{"gcp", "aistudio", "nim-empty", "nim-keyed", "ollama"},
+		Providers: []ProviderConfig{
+			{Name: "gcp", Type: "gcp_vertex_ai"},
+			{Name: "aistudio", Type: "google_ai_studio"},
+			{Name: "nim-empty", Type: "openai_chat", Source: SourceFreeLLMCurated, BaseURL: "https://integrate.api.nvidia.com/v1"},
+			{Name: "nim-keyed", Type: "openai_chat", Source: SourceFreeLLMCurated, BaseURL: "https://integrate.api.nvidia.com/v1", APIKey: "nvapi-ok"},
+			{Name: "ollama", Type: "openai_chat", BaseURL: "http://127.0.0.1:11434/v1"},
+		},
+	}
+	if !cfg.SanitizeActiveProviders() {
+		t.Fatal("expected SanitizeActiveProviders to report changed=true")
+	}
+	if got := strings.Join(cfg.ActiveProviders, ","); got != "nim-keyed,ollama" {
+		t.Fatalf("expected ActiveProviders=[nim-keyed ollama], got %v", cfg.ActiveProviders)
+	}
+	if cfg.SanitizeActiveProviders() {
+		t.Fatal("second SanitizeActiveProviders should be idempotent (changed=false)")
+	}
+
+	// ActiveProviders == nil materializes an explicit slice excluding keyless providers.
+	cfgNil := &Config{
+		ActiveProviders: nil,
+		Providers: []ProviderConfig{
+			{Name: "gcp", Type: "gcp_vertex_ai"},
+			{Name: "ok", Type: "openai_chat", BaseURL: "https://api.example.com/v1", APIKey: "sk-1"},
+		},
+	}
+	if !cfgNil.SanitizeActiveProviders() {
+		t.Fatal("expected nil ActiveProviders with unconfigured provider to materialize and report changed=true")
+	}
+	if cfgNil.ActiveProviders == nil || len(cfgNil.ActiveProviders) != 1 || cfgNil.ActiveProviders[0] != "ok" {
+		t.Fatalf("expected ActiveProviders=[ok], got %#v", cfgNil.ActiveProviders)
+	}
+}
+
+func TestLaunchAtLoginDefaultsTrueAndPreservesExplicitFalse(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("GATEWAY_DATA_DIR", tmpDir)
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+
+	// Fresh config with no config.toml defaults launch_at_login to true.
+	fresh, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if !fresh.IsLaunchAtLoginEnabled() {
+		t.Fatalf("expected fresh config LaunchAtLogin default to true, got false (%v)", fresh.LaunchAtLogin)
+	}
+
+	// Explicit false persists across SaveConfig -> LoadConfig and Clone.
+	fresh.LaunchAtLogin = BoolPtr(false)
+	cloned := fresh.Clone()
+	if cloned.IsLaunchAtLoginEnabled() {
+		t.Fatal("Clone() dropped LaunchAtLogin=false")
+	}
+	if err := SaveConfig(cfgPath, fresh); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	reloaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig reload failed: %v", err)
+	}
+	if reloaded.IsLaunchAtLoginEnabled() {
+		t.Fatalf("expected persisted launch_at_login=false to stay false after reload")
+	}
+}
+
+func TestDeactivateProviderHandlesExplicitAndNilActiveProviders(t *testing.T) {
+	cfg := &Config{
+		ActiveProviders: []string{"p1", "p2"},
+		Providers: []ProviderConfig{
+			{Name: "p1", Type: "openai_chat", APIKey: "k1"},
+			{Name: "p2", Type: "openai_chat", APIKey: "k2"},
+		},
+	}
+	if !cfg.DeactivateProvider("P1") {
+		t.Fatal("expected case-insensitive DeactivateProvider to report changed=true")
+	}
+	if got := strings.Join(cfg.ActiveProviders, ","); got != "p2" {
+		t.Fatalf("expected ActiveProviders=[p2], got %v", cfg.ActiveProviders)
+	}
+	if cfg.DeactivateProvider("p1") {
+		t.Fatal("second DeactivateProvider on already-disabled provider should return false")
+	}
+
+	cfgNil := &Config{
+		ActiveProviders: nil,
+		Providers: []ProviderConfig{
+			{Name: "p1", Type: "openai_chat", APIKey: "k1"},
+			{Name: "p2", Type: "openai_chat", APIKey: "k2"},
+			{Name: "no-key", Type: "openai_chat"},
+		},
+	}
+	if !cfgNil.DeactivateProvider("p1") {
+		t.Fatal("expected DeactivateProvider on nil ActiveProviders to materialize and remove p1")
+	}
+	if cfgNil.ActiveProviders == nil || strings.Join(cfgNil.ActiveProviders, ",") != "p2" {
+		t.Fatalf("expected materialized ActiveProviders=[p2], got %#v", cfgNil.ActiveProviders)
+	}
+}

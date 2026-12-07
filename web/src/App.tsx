@@ -385,6 +385,9 @@ export const App: React.FC = () => {
                 if (tab === 'logs') {
                   setLogsProviderId(extra?.provider || 'all')
                 }
+                if (tab === 'settings' && extra?.section) {
+                  setSettingsSection(extra.section)
+                }
                 setCurrentTab(tab as TabType)
               }}
             />
@@ -444,6 +447,7 @@ export const App: React.FC = () => {
             <RoutesPage
               onConfigSaved={loadGlobalData}
               onNotify={showToast}
+              onNavigateToProviders={() => setCurrentTab('providers')}
               onNavigateToPlayground={(modelId) => {
                 setPlaygroundProvider('')
                 setPlaygroundModel(modelId)

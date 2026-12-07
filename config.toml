@@ -9,6 +9,6 @@ allow_lan = false
 auto_fallback = true
 log_retention_days = 90
 verbose_logging = false
-launch_at_login = false
+launch_at_login = true
 minimize_to_tray = true
 providers = []

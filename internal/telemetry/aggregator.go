@@ -32,8 +32,9 @@ type llmUsageBucket struct {
 	outputTokens    int64
 	cachedTokens    int64
 	totalTokens     int64
-	durationSumMs   int64
-	ttftSumMs       int64
+	durationSumMs        int64
+	successDurationSumMs int64
+	ttftSumMs            int64
 	ttftCount       int
 	statusCode      int
 	mixedStatusCode bool
@@ -148,10 +149,16 @@ func (a *llmAggregator) record(now time.Time, ev LLMRequestEvent) {
 	ub.cachedTokens = addClampedInt64(ub.cachedTokens, cachedTok, maxSingleTokens)
 	ub.totalTokens = addClampedInt64(ub.totalTokens, totalTok, maxTotalTokens)
 	ub.durationSumMs += durMs
-	if ttftMs > 0 {
-		ub.ttftSumMs += ttftMs
-		if ub.ttftCount < maxAggregateCount {
-			ub.ttftCount++
+	if !isErr {
+		ub.successDurationSumMs += durMs
+		if ttftMs > durMs {
+			ttftMs = durMs
+		}
+		if ttftMs > 0 {
+			ub.ttftSumMs += ttftMs
+			if ub.ttftCount < maxAggregateCount {
+				ub.ttftCount++
+			}
 		}
 	}
 	if ub.requestCount == 1 {
@@ -371,6 +378,7 @@ func mergeUsageBucket(dst, src *llmUsageBucket) {
 	dst.cachedTokens = addClampedInt64(dst.cachedTokens, src.cachedTokens, maxSingleTokens)
 	dst.totalTokens = addClampedInt64(dst.totalTokens, src.totalTokens, maxTotalTokens)
 	dst.durationSumMs += src.durationSumMs
+	dst.successDurationSumMs += src.successDurationSumMs
 	dst.ttftSumMs += src.ttftSumMs
 	dst.ttftCount = clampInt(dst.ttftCount+src.ttftCount, 0, maxAggregateCount)
 	if src.mixedStatusCode || dst.statusCode != src.statusCode {

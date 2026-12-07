@@ -71,8 +71,8 @@ func TestUpsertResourcesPreservesUnrelatedProvidersAndKeys(t *testing.T) {
 	if len(next.Providers) != 3 || next.Providers[0].APIKey != "manual-key" || next.Providers[1].APIKey != "locally-added-key" || next.Providers[2].APIKey != "first-key" {
 		t.Fatal("partial import erased unrelated configuration")
 	}
-	if len(next.ActiveProviders) != 3 {
-		t.Fatal("explicit import must activate catalog and vault providers by default")
+	if len(next.ActiveProviders) != 2 {
+		t.Fatalf("keyless catalog import must stay inactive while manual + keyed vault stay active, got %v", next.ActiveProviders)
 	}
 	vault.APIKey = "rotated-key"
 	next, _ = UpsertImportedProviders(next, []CloudProvider{vault}, "a")
@@ -108,29 +108,40 @@ func TestUpsertResourcesPreservesUnrelatedProvidersAndKeys(t *testing.T) {
 func TestUpsertExplicitlyDisabledProviderStaysInactive(t *testing.T) {
 	off := false
 	base := &config.Config{}
-	// Vault entries carry real account state: enabled:false is honored.
+	// Vault entries carry real account state: enabled:false is honored, and ActiveProviders
+	// must be materialized as a non-nil empty slice (not nil, which means all active).
 	disabled := CloudProvider{CloudID: "vault:off", Name: "off", Source: config.SourceFreeLLMVault, GatewayType: "openai_chat", BaseURL: "https://example.com/v1", APIKey: "k", ModelIDs: []string{"m"}, Enabled: &off}
 	next, _ := UpsertImportedProviders(base, []CloudProvider{disabled}, "a")
 	if len(next.Providers) != 1 {
 		t.Fatal("disabled provider should still be imported")
 	}
-	for _, name := range next.ActiveProviders {
-		if name == "off" {
-			t.Fatal("explicitly disabled vault provider must not be activated")
-		}
+	if next.ActiveProviders == nil || len(next.ActiveProviders) != 0 {
+		t.Fatalf("explicitly disabled vault provider must materialize non-nil empty ActiveProviders, got %#v", next.ActiveProviders)
 	}
-	// Curated entries are public catalog metadata: FreeLLM stamps them
-	// enabled:false, which must not leave a fresh claim inactive.
-	stamped := CloudProvider{CloudID: "curated:stamped", Name: "stamped", Source: config.SourceFreeLLMCurated, GatewayType: "openai_chat", BaseURL: "https://example.com/v1", ModelIDs: []string{"m"}, Enabled: &off}
-	next, _ = UpsertImportedProviders(base, []CloudProvider{stamped}, "a")
-	found := false
-	for _, name := range next.ActiveProviders {
-		if name == "stamped" {
-			found = true
-		}
+	// Keyless curated entries must stay inactive regardless of enabled flag, and preserve
+	// existing implicitly-active providers when base.ActiveProviders == nil.
+	on := true
+	baseWithManual := &config.Config{
+		ActiveProviders: nil,
+		Providers: []config.ProviderConfig{
+			{Name: "manual-ok", Source: config.SourceManual, Type: "openai_chat", BaseURL: "https://manual.example/v1", APIKey: "sk-manual"},
+		},
 	}
-	if !found {
-		t.Fatal("curated provider stamped enabled:false must still be activated on import")
+	stamped := CloudProvider{CloudID: "curated:stamped", Name: "stamped", Source: config.SourceFreeLLMCurated, GatewayType: "openai_chat", BaseURL: "https://example.com/v1", ModelIDs: []string{"m"}, Enabled: &on}
+	next, _ = UpsertImportedProviders(baseWithManual, []CloudProvider{stamped}, "a")
+	if next.ActiveProviders == nil || !reflect.DeepEqual(next.ActiveProviders, []string{"manual-ok"}) {
+		t.Fatalf("expected ActiveProviders=[manual-ok] excluding keyless curated import, got %#v", next.ActiveProviders)
+	}
+	// Clearing an existing Vault provider's APIKey during sync must deactivate it.
+	keyedVault := CloudProvider{CloudID: "vault:rot", Name: "rot", Source: config.SourceFreeLLMVault, GatewayType: "openai_chat", BaseURL: "https://example.com/v1", APIKey: "sk-1", ModelIDs: []string{"m"}, Enabled: &on}
+	withVault, _ := UpsertImportedProviders(&config.Config{ActiveProviders: []string{}}, []CloudProvider{keyedVault}, "a")
+	if !reflect.DeepEqual(withVault.ActiveProviders, []string{"rot"}) {
+		t.Fatalf("expected keyed vault active initially, got %#v", withVault.ActiveProviders)
+	}
+	keyedVault.APIKey = ""
+	clearedVault, _ := UpsertImportedProviders(withVault, []CloudProvider{keyedVault}, "a")
+	if clearedVault.ActiveProviders == nil || len(clearedVault.ActiveProviders) != 0 {
+		t.Fatalf("expected vault provider deactivated when sync clears its API key, got %#v", clearedVault.ActiveProviders)
 	}
 }
 
@@ -362,9 +373,9 @@ func TestUpsertModelLevelMergeDeprecationRecoveryAndManualIsolation(t *testing.T
 	if st, ok := retired.ModelStatus["old-retired-model"]; !ok || st.Available || !strings.HasPrefix(st.Error, CloudDeprecatedErrorPrefix) {
 		t.Fatalf("expected old-retired-model disabled, got ok=%v st=%+v", ok, st)
 	}
-	// RetiredCloud is removed; the brand-new Cerebras import is activated
-	// by default (explicit imports are meant to be used).
-	wantActive := []string{"MyManualGroq", "MyDeepLinkImport", "Groq", "Cerebras"}
+	// RetiredCloud is removed; the brand-new keyless Cerebras import stays inactive
+	// until the user fills in an API key.
+	wantActive := []string{"MyManualGroq", "MyDeepLinkImport", "Groq"}
 	if !reflect.DeepEqual(next.ActiveProviders, wantActive) {
 		t.Fatalf("expected RetiredCloud removed from ActiveProviders, got %v want %v", next.ActiveProviders, wantActive)
 	}

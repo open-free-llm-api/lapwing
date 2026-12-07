@@ -85,27 +85,17 @@ func evaluateRoutesStatus(cfg *config.Config, autoPool ...router.AutoPoolCandida
 
 	providerByLower := make(map[string]config.ProviderConfig, len(cfg.Providers))
 	realModelIDs := make(map[string]bool)
-	activePoolProviders := 0
-	activePoolModels := 0
 	for _, p := range cfg.Providers {
 		providerByLower[strings.ToLower(p.Name)] = p
-		isActive := activeSet[strings.ToLower(p.Name)]
-		provHasAvailModel := false
 		for _, m := range p.Models {
 			trimmed := strings.TrimSpace(m)
 			if trimmed == "" {
 				continue
 			}
 			realModelIDs[strings.ToLower(trimmed)] = true
-			if isActive && !isProviderModelDisabled(p, trimmed) {
-				activePoolModels++
-				provHasAvailModel = true
-			}
-		}
-		if provHasAvailModel {
-			activePoolProviders++
 		}
 	}
+	activePoolProviders, activePoolModels := router.CountVerifiedAutoPool(cfg)
 
 	effective := cfg.EffectiveRoutes()
 	items := make([]RouteStatusItem, 0, len(effective))
