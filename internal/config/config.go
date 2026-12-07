@@ -39,6 +39,7 @@ type Config struct {
 	LaunchAtLogin    bool             `json:"launch_at_login" toml:"launch_at_login"`
 	MinimizeToTray   *bool            `json:"minimize_to_tray,omitempty" toml:"minimize_to_tray,omitempty"`
 	TelemetryEnabled *bool            `json:"telemetry_enabled,omitempty" toml:"telemetry_enabled,omitempty"`
+	SetupCompleted   bool             `json:"setup_completed" toml:"setup_completed"` // first-run setup finished; travels with backups so a restored install counts as an existing user
 	Providers        []ProviderConfig `json:"providers" toml:"providers"`
 	Routes           []RouteConfig    `json:"routes,omitempty" toml:"routes,omitempty"`
 }
@@ -520,6 +521,9 @@ func mergeConfig(dst *Config, src Config, rawMaps ...map[string]interface{}) {
 	}
 	if hasRawKey(raw, "verbose_logging") {
 		dst.VerboseLogging = src.VerboseLogging
+	}
+	if hasRawKey(raw, "setup_completed") {
+		dst.SetupCompleted = src.SetupCompleted
 	}
 	if hasRawKey(raw, "launch_at_login") {
 		dst.LaunchAtLogin = src.LaunchAtLogin

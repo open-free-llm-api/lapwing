@@ -16,6 +16,7 @@
     "hint_resume": "Resume the gateway to continue setup.",
     "action_channel": "Add provider",
     "action_cloud_import": "Or import from FreeLLM",
+    "action_backup_import": "Import a backup",
     "action_agent": "Configure agent",
     "action_request": "View request logs",
     "action_resume": "Resume gateway",

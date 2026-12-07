@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Cloud } from 'lucide-react'
+import { Check, ChevronRight, Cloud, Import as ImportIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, GatewayConfig, StatsData } from '../api'
 
@@ -63,7 +63,17 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
           <button type="button" onClick={act} className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">
             {t(`setup.action_${action}`)} <ChevronRight size={15} />
           </button>
-          {!paused && current === 0 && providers.length === 0 && onOpenCloudImport && (
+          {!paused && current === 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors"
+            >
+              <ImportIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('setup.action_backup_import')}</span>
+            </button>
+          )}
+          {!paused && current === 0 && onOpenCloudImport && (
             <button
               type="button"
               onClick={() => onOpenCloudImport('catalog')}

@@ -16,6 +16,7 @@
     "hint_resume": "网关已暂停，恢复后可以继续接入。",
     "action_channel": "添加渠道",
     "action_cloud_import": "或从 FreeLLM 导入免费目录",
+    "action_backup_import": "导入备份",
     "action_agent": "配置 Agent",
     "action_request": "查看请求日志",
     "action_resume": "恢复网关",

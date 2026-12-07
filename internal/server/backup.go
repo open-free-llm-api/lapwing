@@ -85,6 +85,15 @@ func (s *Server) handleAPIBackupExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	curCfg := s.GetConfig()
+	if curCfg != nil && s.metrics != nil && !curCfg.SetupCompleted {
+		// Stamp the backup with the live setup state so a restored install
+		// is recognised as an existing user, not a new one.
+		if data := s.metrics.GetDashboardData(curCfg); data.SetupActivity != nil && data.SetupActivity.ClientSucceeded {
+			stamped := curCfg.Clone()
+			stamped.SetupCompleted = true
+			curCfg = stamped
+		}
+	}
 	rawBytes, env, err := config.ExportEncryptedBackup(curCfg, req.Passphrase, req.IncludeSecrets)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

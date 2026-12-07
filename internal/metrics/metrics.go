@@ -733,6 +733,9 @@ func (m *Manager) GetDashboardData(cfg *config.Config) model.DashboardData {
 	if err != nil {
 		log.Printf("[Metrics] GetDashboardData scan error: %v", err)
 	} else {
+		if cfg != nil && cfg.SetupCompleted {
+			activity.ClientSucceeded = true
+		}
 		data.SetupActivity = &activity
 	}
 	data.AvgLatencyMs = int64(avgLat)

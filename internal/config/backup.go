@@ -66,6 +66,7 @@ type BackupPayload struct {
 	TelemetryEnabled *bool            `json:"telemetry_enabled,omitempty"`
 	Providers        []ProviderConfig `json:"providers"`
 	Routes           []RouteConfig    `json:"routes,omitempty"`
+	SetupCompleted   bool             `json:"setup_completed,omitempty"` // source install had finished first-run setup; restoring must not restart it
 }
 
 func cloneProvider(p ProviderConfig) ProviderConfig {
@@ -146,6 +147,7 @@ func ExportEncryptedBackup(cfg *Config, passphrase string, includeSecrets bool) 
 		TelemetryEnabled: cloned.TelemetryEnabled,
 		Providers:        cloneProviders(exportedProviders),
 		Routes:           NormalizeRoutes(cloned.Routes),
+		SetupCompleted:   cloned.SetupCompleted,
 	}
 
 	if !includeSecrets {
@@ -430,6 +432,10 @@ func MergeImportedConfig(current *Config, imported *BackupPayload, mode string, 
 			base.APIKey = imported.APIKey
 		}
 		base.Routes = NormalizeRoutes(imported.Routes)
+	}
+
+	if imported.SetupCompleted {
+		base.SetupCompleted = true
 	}
 
 	if applyDeviceSettings {
