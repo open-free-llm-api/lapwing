@@ -869,14 +869,18 @@ func syncDarwinLaunchAtLogin(home, exe string, enabled bool) error {
 		}
 		return nil
 	}
-	if err := os.MkdirAll(plistDir, 0755); err != nil {
-		return err
-	}
 	plistContent, err := buildDarwinLaunchAgentPlist(exe)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(plistPath, []byte(plistContent), 0644)
+	desired := []byte(plistContent)
+	if existing, err := os.ReadFile(plistPath); err == nil && bytes.Equal(existing, desired) {
+		return nil
+	}
+	if err := os.MkdirAll(plistDir, 0755); err != nil {
+		return err
+	}
+	return writeFileAtomic(plistPath, desired, 0644)
 }
 
 func buildLinuxAutostartDesktopEntry(exe string) string {
@@ -901,10 +905,14 @@ func syncLinuxLaunchAtLogin(home, xdgConfigHome, exe string, enabled bool) error
 		}
 		return nil
 	}
+	desired := []byte(buildLinuxAutostartDesktopEntry(exe))
+	if existing, err := os.ReadFile(desktopPath); err == nil && bytes.Equal(existing, desired) {
+		return nil
+	}
 	if err := os.MkdirAll(autostartDir, 0755); err != nil {
 		return err
 	}
-	return writeFileAtomic(desktopPath, []byte(buildLinuxAutostartDesktopEntry(exe)), 0644)
+	return writeFileAtomic(desktopPath, desired, 0644)
 }
 
 // SyncLaunchAtLogin updates OS auto-start configuration (macOS LaunchAgents, Windows Run registry, or Linux XDG autostart).

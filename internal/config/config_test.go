@@ -326,6 +326,90 @@ func TestLaunchAtLoginEscapingAndLabelAlignment(t *testing.T) {
 	}
 }
 
+func TestLaunchAtLoginSkipsRewriteWhenUnchangedAndUpdatesOnMove(t *testing.T) {
+	tmpHome := t.TempDir()
+	past := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	// macOS LaunchAgent: second sync with same exe must be a no-op (same file & mtime).
+	exe1 := `/Applications/Lapwing.app/Contents/MacOS/Lapwing`
+	if err := syncDarwinLaunchAtLogin(tmpHome, exe1, true); err != nil {
+		t.Fatalf("initial darwin sync failed: %v", err)
+	}
+	plistPath := filepath.Join(tmpHome, "Library", "LaunchAgents", macLaunchAgentLabel+".plist")
+	if err := os.Chtimes(plistPath, past, past); err != nil {
+		t.Fatalf("chtimes plist failed: %v", err)
+	}
+	beforeDarwin, err := os.Stat(plistPath)
+	if err != nil {
+		t.Fatalf("stat plist before failed: %v", err)
+	}
+
+	if err := syncDarwinLaunchAtLogin(tmpHome, exe1, true); err != nil {
+		t.Fatalf("repeat darwin sync failed: %v", err)
+	}
+	afterDarwin, err := os.Stat(plistPath)
+	if err != nil {
+		t.Fatalf("stat plist after failed: %v", err)
+	}
+	if !os.SameFile(beforeDarwin, afterDarwin) || !afterDarwin.ModTime().Equal(past) {
+		t.Fatalf("expected unchanged darwin plist not to be rewritten (sameFile=%v, modTime=%v vs %v)",
+			os.SameFile(beforeDarwin, afterDarwin), afterDarwin.ModTime(), past)
+	}
+
+	// Moving app to a new path must update the plist.
+	exe2 := `/Users/tester/Applications/Lapwing.app/Contents/MacOS/Lapwing`
+	if err := syncDarwinLaunchAtLogin(tmpHome, exe2, true); err != nil {
+		t.Fatalf("moved darwin sync failed: %v", err)
+	}
+	updatedPlist, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatalf("read updated plist failed: %v", err)
+	}
+	if !strings.Contains(string(updatedPlist), exe2) {
+		t.Fatalf("expected updated plist to contain new exe %q, got:\n%s", exe2, string(updatedPlist))
+	}
+
+	// Linux XDG autostart: second sync with same exe must be a no-op (same file & mtime).
+	xdgDir := filepath.Join(tmpHome, ".xdg")
+	linuxExe1 := "/usr/local/bin/lapwing-desktop"
+	if err := syncLinuxLaunchAtLogin(tmpHome, xdgDir, linuxExe1, true); err != nil {
+		t.Fatalf("initial linux sync failed: %v", err)
+	}
+	desktopPath := filepath.Join(xdgDir, "autostart", "lapwing.desktop")
+	if err := os.Chtimes(desktopPath, past, past); err != nil {
+		t.Fatalf("chtimes desktop failed: %v", err)
+	}
+	beforeLinux, err := os.Stat(desktopPath)
+	if err != nil {
+		t.Fatalf("stat desktop before failed: %v", err)
+	}
+
+	if err := syncLinuxLaunchAtLogin(tmpHome, xdgDir, linuxExe1, true); err != nil {
+		t.Fatalf("repeat linux sync failed: %v", err)
+	}
+	afterLinux, err := os.Stat(desktopPath)
+	if err != nil {
+		t.Fatalf("stat desktop after failed: %v", err)
+	}
+	if !os.SameFile(beforeLinux, afterLinux) || !afterLinux.ModTime().Equal(past) {
+		t.Fatalf("expected unchanged linux desktop file not to be rewritten (sameFile=%v, modTime=%v vs %v)",
+			os.SameFile(beforeLinux, afterLinux), afterLinux.ModTime(), past)
+	}
+
+	// Moving Linux binary must update the desktop entry.
+	linuxExe2 := "/opt/lapwing/lapwing-desktop"
+	if err := syncLinuxLaunchAtLogin(tmpHome, xdgDir, linuxExe2, true); err != nil {
+		t.Fatalf("moved linux sync failed: %v", err)
+	}
+	updatedDesktop, err := os.ReadFile(desktopPath)
+	if err != nil {
+		t.Fatalf("read updated desktop failed: %v", err)
+	}
+	if !strings.Contains(string(updatedDesktop), linuxExe2) {
+		t.Fatalf("expected updated desktop entry to contain new exe %q, got:\n%s", linuxExe2, string(updatedDesktop))
+	}
+}
+
 func TestTelemetryEnabledDefaultsCloneSaveLoadAndBackup(t *testing.T) {
 	var nilCfg *Config
 	if !nilCfg.IsTelemetryEnabled() {
