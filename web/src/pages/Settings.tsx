@@ -2240,6 +2240,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           ? t('settings.about_no_releases')
                           : t('settings.about_update_failed')}
                       </span>
+                      {localUpdateInfo.status === 'update_available' && localUpdateInfo.published_at && (
+                        <span className="text-xs text-label-slate-500">
+                          {t('settings.about_published_on', {
+                            date: new Date(localUpdateInfo.published_at).toLocaleDateString(
+                              i18n.language?.startsWith('zh') ? 'zh-CN' : 'en-US'
+                            ),
+                          })}
+                        </span>
+                      )}
                     </div>
                     {localUpdateInfo.status === 'error' && (
                       <button
@@ -2256,33 +2265,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       </button>
                     )}
                     {localUpdateInfo.status === 'update_available' && (localUpdateInfo.download_url || localUpdateInfo.release_url) && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void api.openExternal(localUpdateInfo.download_url || localUpdateInfo.release_url!)
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{t('settings.about_download_update')}</span>
-                        </button>
-                        {localUpdateInfo.release_url && localUpdateInfo.download_url !== localUpdateInfo.release_url && (
-                          <button
-                            type="button"
-                            onClick={() => void api.openExternal(localUpdateInfo.release_url!)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-200 bg-white/80 hover:bg-white text-label-violet-700 text-xs font-medium transition-colors cursor-pointer"
-                          >
-                            <span>{t('settings.about_release_notes')}</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api.openExternal(localUpdateInfo.download_url || localUpdateInfo.release_url!)
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{t('settings.about_download_update')}</span>
+                      </button>
                     )}
                   </div>
                   {(localUpdateInfo.status === 'update_available' || showRecentUpdates) && localUpdateInfo.release_notes && (
                     <div className="notes-scroll bg-white/70 border border-slate-200/70 rounded-xl px-3 py-2 max-h-96 overflow-y-auto">
-                      <MarkdownNotes source={localUpdateInfo.release_notes} />
+                      <MarkdownNotes source={localUpdateInfo.release_notes.replace(/\.\.\.\s*$/, '')} />
+                      {localUpdateInfo.release_notes.trimEnd().endsWith('...') && localUpdateInfo.release_url && (
+                        <button
+                          type="button"
+                          onClick={() => void api.openExternal(localUpdateInfo.release_url!)}
+                          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-label-violet-700 hover:text-label-violet-900 transition-colors cursor-pointer"
+                        >
+                          <span>{t('settings.about_full_release_notes')}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   )}
                   {localUpdateInfo.status === 'error' && localUpdateInfo.error && (
@@ -2300,18 +2307,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
                   <span>{checkingUpdate ? t('settings.about_checking_update') : t('settings.about_check_update')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void api.openExternal(
-                      localUpdateInfo?.release_url || 'https://github.com/open-free-llm-api/lapwing/releases'
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-panel hover:bg-slate-50 text-xs font-semibold text-label-slate-700 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-label-slate-500" />
-                  <span>{t('settings.about_release_notes')}</span>
                 </button>
                 <button
                   type="button"
