@@ -621,7 +621,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ initialProvider }) => {
 
   return (
     <div className="space-y-4 pb-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div data-tour="logs-hint" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <div>
             <div className="flex items-center gap-1.5">

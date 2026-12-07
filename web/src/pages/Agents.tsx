@@ -1371,6 +1371,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                               <HoverTip label={tipText} align="right">
                                 <button
                                   type="button"
+                                  data-tour="agent-connect"
                                   onClick={() => handleApplyGateway(ag.id, curGwModel)}
                                   disabled={action === 'apply'}
                                   aria-label={tipText}
@@ -1420,6 +1421,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                                     switchingKey === `${ag.id}:${selectedProvObj?.name}` ||
                                     action === 'direct'
                                   }
+                                  data-tour="agent-connect"
                                   onClick={() => {
                                     if (!selectedProvObj) return
                                     handleApplyDirectProvider(ag.id, selectedProvObj.name, curDirectModel)

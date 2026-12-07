@@ -2961,6 +2961,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 </button>
                 <button
                   onClick={() => handleTestConnection()}
+                  data-tour="provider-test"
                   disabled={testing}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
                 >
@@ -4196,6 +4197,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   </button>
                   <button
                     type="submit"
+                    data-tour="add-provider-confirm"
                     disabled={isSaving || isBatchTesting}
                     className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-medium shadow-sm transition-all disabled:opacity-50 cursor-pointer active:scale-95 flex items-center gap-1.5"
                     title={isBatchTesting ? t('providers.toast_wait_batch_test') : undefined}

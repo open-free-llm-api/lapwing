@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { Sidebar, TabType } from './components/Sidebar'
 import { DeepLinkModal } from './components/DeepLinkModal'
+import { SetupTour } from './components/SetupTour'
 import { CloudImportModal } from './components/CloudImportModal'
 import { OverviewPage } from './pages/Overview'
 import { ProvidersPage } from './pages/Providers'
@@ -261,6 +262,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex h-screen bg-canvas text-label-slate-800 antialiased overflow-hidden font-sans">
+      <SetupTour />
       {toastMsg && createPortal(
         <div role={toastMsg.type === 'error' ? 'alert' : 'status'}
           className={`fixed top-4 left-1/2 -translate-x-1/2 z-[9999] max-w-lg w-auto pointer-events-none flex items-center gap-2 px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-200 ${

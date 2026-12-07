@@ -1,4 +1,13 @@
 {
+  "tour": {
+    "step_of": "第 {{current}} 步，共 {{total}} 步",
+    "tip_add": "填好接口地址和 API Key，点「确认添加并启用」保存这个渠道。",
+    "tip_test": "点「测试连接」，验证这个渠道和模型真的能通。测试通过，这一步就完成了。",
+    "tip_agent": "点「接入」，把你常用的 Agent 连进来，它的请求就会走 Lapwing 了。",
+    "tip_request": "在你的 Agent 里随便发一条消息，请求会出现在这里。回到总览，接入就完成了。",
+    "got_it": "知道了",
+    "skip": "跳过引导"
+  },
   "setup": {
     "title": "首次接入",
     "dashboard": "查看日常总览",

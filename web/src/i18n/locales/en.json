@@ -1,4 +1,13 @@
 {
+  "tour": {
+    "step_of": "Step {{current}} of {{total}}",
+    "tip_add": "Fill in the address and API key, then click “Confirm & Enable” to save this provider.",
+    "tip_test": "Click “Test Connection” to verify this provider and its models actually respond. Once it passes, this step is done.",
+    "tip_agent": "Click “Connect” to link the agent you use most. Its requests will then run through Lapwing.",
+    "tip_request": "Send any message in your agent — the request will show up here. Head back to Overview and setup is complete.",
+    "got_it": "Got it",
+    "skip": "Skip tour"
+  },
   "setup": {
     "title": "Connect your first agent",
     "dashboard": "View dashboard",
