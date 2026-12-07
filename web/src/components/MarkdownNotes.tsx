@@ -22,9 +22,10 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     } else {
       const m = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token)
       if (m) {
+        const codeLabel = /^`([^`]+)`$/.exec(m[1])
         nodes.push(
           <a key={key} href={m[2]} target="_blank" rel="noreferrer" className="font-medium text-label-violet-700 hover:underline">
-            {m[1]}
+            {codeLabel ? <code className="rounded bg-violet-100/80 px-1 py-px font-mono text-[10px]">{codeLabel[1]}</code> : m[1]}
           </a>,
         )
       } else {
