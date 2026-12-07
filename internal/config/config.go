@@ -403,7 +403,10 @@ func LoadConfig(path string) (*Config, error) {
 		DBPath:          GetDefaultDBPath(),
 		APIKey:          getEnv("GATEWAY_API_KEY", ""),
 		DefaultModel:    getEnv("DEFAULT_MODEL", "gemini-3.8-flash"),
-		ActiveProviders: []string{"gcp", "aistudio"},
+		// No provider is enabled by default: the seeded presets below carry no
+		// credentials, so a new user enables one explicitly after configuring
+		// it. Stored state (SQLite/TOML) overrides this on later runs.
+		ActiveProviders: []string{},
 		AffinityPolicy:  "sticky",
 		AllowLAN:        os.Getenv("ALLOW_LAN") == "true",
 		AutoFallback:     BoolPtr(true),

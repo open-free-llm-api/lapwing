@@ -29,15 +29,13 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
     if (verified || activity.playground_succeeded) current = connected ? 3 : 2
   }
   let action = steps[current]
-  if (current === 0 && providers.length) action = 'enable'
-  if (current === 1 && !provider?.models?.some(model => provider.model_status?.[model]?.available !== false)) action = 'models'
+  if (current === 1) action = 'models'
   if (paused) action = 'resume'
   const agent = connected?.name || installed?.name
   const act = () => {
     if (paused) return onResume()
-    if (current === 0) return providers.length ? onNavigate('providers', { selectedId: providers[0].name }) : onNavigate('providers', { action: 'add' })
+    if (current === 0) return onNavigate('providers', { action: 'add' })
     if (provider && action === 'models') return onNavigate('providers', { selectedId: provider.name })
-    if (provider && current === 1) return onNavigate('playground', { provider: provider.name })
     onNavigate(current === 2 ? 'agents' : 'logs')
   }
 
@@ -45,7 +43,7 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
     <section className="rounded-2xl border border-slate-200 bg-panel p-5 shadow-xs sm:p-7" aria-labelledby="setup-title">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <h3 id="setup-title" className="text-lg font-bold text-label-slate-900">{t('setup.title')}</h3>
-        <button type="button" onClick={onSkip} className="cursor-pointer text-xs font-medium text-label-slate-600 hover:text-label-violet-700">{t('setup.dashboard')}</button>
+        {current > 0 && <button type="button" onClick={onSkip} className="cursor-pointer text-xs font-medium text-label-slate-600 hover:text-label-violet-700">{t('setup.dashboard')}</button>}
       </div>
       <ol className="my-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {steps.map((id, i) => (
