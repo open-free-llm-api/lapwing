@@ -110,11 +110,11 @@ jobs:
 
             | Your system | Download this file | How to run it |
             |---|---|---|
-            | Windows | `lapwing-desktop-windows-x64.exe` | Double-click — no install, no extraction |
-            | macOS | `lapwing-desktop-macos.dmg` | Open it, drag Lapwing into Applications |
-            | Linux (Ubuntu / Debian / Mint) | `lapwing-desktop-linux-x64.deb` | Double-click to install, or `sudo apt install ./lapwing-desktop-linux-x64.deb` — then launch Lapwing from your app menu |
+            | Windows | [lapwing-desktop-windows-x64.exe](https://github.com/open-free-llm-api/lapwing/releases/download/${{ github.ref_name }}/lapwing-desktop-windows-x64.exe) | Double-click — no install, no extraction |
+            | macOS | [lapwing-desktop-macos.dmg](https://github.com/open-free-llm-api/lapwing/releases/download/${{ github.ref_name }}/lapwing-desktop-macos.dmg) | Open it, drag Lapwing into Applications |
+            | Linux (Ubuntu / Debian / Mint) | [lapwing-desktop-linux-x64.deb](https://github.com/open-free-llm-api/lapwing/releases/download/${{ github.ref_name }}/lapwing-desktop-linux-x64.deb) | Double-click to install, or `sudo apt install ./lapwing-desktop-linux-x64.deb` — then launch Lapwing from your app menu |
 
-            **Most users only need the desktop app above.** The `lapwing-cli-*` files are the headless server for terminals and servers — no window opens if you run those. `checksums.sha256` only verifies downloads, and the "Source code" archives at the bottom are the raw source code, not the app.
+            **Most users only need the desktop app above.** The `lapwing-cli-*` files are the headless server for terminals and servers — no window opens if you run those. [checksums.sha256](https://github.com/open-free-llm-api/lapwing/releases/download/${{ github.ref_name }}/checksums.sha256) only verifies downloads, and the "Source code" archives at the bottom are the raw source code, not the app.
 
             ## First run — one permission step (required)
 
