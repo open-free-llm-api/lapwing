@@ -143,7 +143,10 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
             setSelectedProvider('auto')
             onConsumedRef.current?.()
           } else if (cfgDefault && cfgDefault !== 'auto' && list.some((m) => m.id === cfgDefault)) {
-            setModel(cfgDefault)
+            // Keep an explicitly navigated-to model (e.g. from the setup
+            // guide): this effect re-runs after the initial props are
+            // consumed, and the config default must not clobber that pick.
+            setModel((prev) => (prev && list.some((m) => m.id === prev) ? prev : cfgDefault))
           } else {
             setModel((prev) => {
               if (prev && list.some((m) => m.id === prev)) {
@@ -1026,6 +1029,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
             ) : (
               <div className="mb-4">
                 <textarea
+                  data-tour="playground-hint"
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   onKeyDown={(e) => {

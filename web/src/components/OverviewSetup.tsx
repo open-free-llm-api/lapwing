@@ -36,6 +36,11 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
     if (paused) return onResume()
     if (current === 0) return onNavigate('providers', { action: 'add' })
     if (provider && action === 'models') return onNavigate('providers', { selectedId: provider.name })
+    if (current === 3 && provider) {
+      const model =
+        provider.models?.find((m) => provider.model_status?.[m]?.available) || provider.models?.[0] || ''
+      return onNavigate('playground', { provider: provider.name, model })
+    }
     onNavigate(current === 2 ? 'agents' : 'logs')
   }
 

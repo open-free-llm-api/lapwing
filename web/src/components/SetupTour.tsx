@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { X } from 'lucide-react'
 import { api } from '../api'
 
 // First-run coach marks: while the setup guide is incomplete, walk the user
@@ -37,7 +38,7 @@ const TIPS: TourTip[] = [
   },
   { stage: 1, id: 'provider-test', stops: [{ target: 'provider-test', bodyKey: 'tour.tip_test' }] },
   { stage: 2, id: 'agent-connect', stops: [{ target: 'agent-connect', bodyKey: 'tour.tip_agent' }] },
-  { stage: 3, id: 'logs-hint', stops: [{ target: 'logs-hint', bodyKey: 'tour.tip_request' }] },
+  { stage: 3, id: 'playground-test', stops: [{ target: 'playground-hint', bodyKey: 'tour.tip_request' }] },
 ]
 
 // One-click catalog imports arrive fully configured except for the API
@@ -68,8 +69,18 @@ interface Rect {
   height: number
 }
 
-export function SetupTour() {
+interface SetupTourProps {
+  currentTab: string
+  onBackToOverview: () => void
+}
+
+export function SetupTour({ currentTab, onBackToOverview }: SetupTourProps) {
   const { t } = useTranslation()
+  const [prompt, setPrompt] = useState<{ kind: 'step'; n: number } | { kind: 'done' } | null>(null)
+  const [promptHost, setPromptHost] = useState<HTMLElement | null>(null)
+  const prevStageRef = useRef<number | null>(null)
+  const currentTabRef = useRef(currentTab)
+  currentTabRef.current = currentTab
   const [stage, setStage] = useState<number | null>(null)
   const [catalogKeyMissing, setCatalogKeyMissing] = useState(false)
   const [rect, setRect] = useState<Rect | null>(null)
@@ -92,10 +103,6 @@ export function SetupTour() {
       api.getAgents().catch(() => null),
     ])
     if (!s?.setup_activity || !c?.config || !ag?.agents) return
-    if (s.setup_activity.client_succeeded) {
-      setStage(null)
-      return
-    }
     const config = c.config
     const providers = config.providers || []
     setCatalogKeyMissing(
@@ -111,11 +118,27 @@ export function SetupTour() {
     const connected = proxyAgents.some(
       (a) => a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured'),
     )
-    let next = 0
-    if (active.length > 0) {
+    // Setup is done via a real agent request, or via the Playground once an
+    // agent is connected (a Playground success before that is banked: it
+    // satisfies the verify step and pre-pays the final one).
+    const done =
+      s.setup_activity.client_succeeded ||
+      (s.setup_activity.playground_succeeded && connected && active.length > 0)
+    let next: number | null = 0
+    if (done) {
+      next = null
+    } else if (active.length > 0) {
       next = 1
       if (verified || s.setup_activity.playground_succeeded) next = connected ? 3 : 2
     }
+    // A step completed while the user is away from the Overview: tell them
+    // it is done and offer the way back, or they will not know what is next.
+    const prev = prevStageRef.current
+    if (prev !== null && currentTabRef.current !== 'overview') {
+      if (next === null) setPrompt({ kind: 'done' })
+      else if (next > prev) setPrompt({ kind: 'step', n: prev + 1 })
+    }
+    prevStageRef.current = next
     setStage(next)
   }, [])
 
@@ -125,6 +148,26 @@ export function SetupTour() {
     const id = window.setInterval(() => void pollStage(), 2500)
     return () => window.clearInterval(id)
   }, [dismissed, pollStage])
+
+  // The completion prompt lives where the user is: inside an open dialog
+  // when there is one (same top-layer rule as the tips), else in the body.
+  // It clears itself when the user reaches the Overview.
+  useEffect(() => {
+    if (currentTab === 'overview') setPrompt(null)
+  }, [currentTab])
+  useEffect(() => {
+    if (!prompt) {
+      setPromptHost(null)
+      return
+    }
+    const update = () => {
+      const dlg = document.querySelector('dialog[open]')
+      setPromptHost(dlg instanceof HTMLElement ? dlg : document.body)
+    }
+    update()
+    const id = window.setInterval(update, 500)
+    return () => window.clearInterval(id)
+  }, [prompt])
 
   const tip =
     catalogKeyMissing && !seen.has(KEY_TIP.id)
@@ -191,7 +234,43 @@ export function SetupTour() {
     }
   }, [tipActive, stop, tip?.id])
 
-  if (!tipActive || !tip || !stop || !rect) return null
+  const promptCard = prompt ? (
+    <div className="fixed bottom-5 right-5 z-[101] w-72 rounded-2xl border border-emerald-200 bg-panel p-4 shadow-xl">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-sm font-semibold text-label-emerald-700">
+          ✓ {prompt.kind === 'done' ? t('tour.all_done') : t('tour.step_done', { n: prompt.n })}
+        </p>
+        <button
+          type="button"
+          aria-label={t('common.close')}
+          onClick={() => setPrompt(null)}
+          className="cursor-pointer text-label-slate-400 hover:text-label-slate-600"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      {prompt.kind === 'step' && (
+        <p className="mt-1 text-xs leading-relaxed text-label-slate-500">{t('tour.next_step_prefix')}</p>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          setPrompt(null)
+          onBackToOverview()
+        }}
+        className="mt-3 w-full cursor-pointer rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
+      >
+        {t('tour.back_overview')}
+      </button>
+    </div>
+  ) : null
+  const promptNode = promptCard
+    ? promptHost
+      ? createPortal(promptCard, promptHost)
+      : promptCard
+    : null
+
+  if (!tipActive || !tip || !stop || !rect) return promptNode
 
   const markSeen = () => {
     setSeen((prev) => {
@@ -266,5 +345,10 @@ export function SetupTour() {
       </div>
     </div>
   )
-  return host ? createPortal(overlay, host) : overlay
+  return (
+    <>
+      {promptNode}
+      {host ? createPortal(overlay, host) : overlay}
+    </>
+  )
 }

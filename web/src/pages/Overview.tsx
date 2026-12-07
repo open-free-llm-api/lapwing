@@ -154,7 +154,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       if (nextFailed.length === 0) {
         setLastFullRefresh(formatTimeOnly(new Date().toISOString()))
       }
-      if (s?.setup_activity?.client_succeeded) chooseDashboard('completed')
+      if (
+        s?.setup_activity?.client_succeeded ||
+        (s?.setup_activity?.playground_succeeded &&
+          agRes?.agents?.some(
+            (a) => a.supports_proxy !== false && a.integration_mode !== 'config_only' && (a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured')),
+          ))
+      )
+        chooseDashboard('completed')
       if (s) {
         setStats(s)
         if (typeof s.paused === 'boolean') {
@@ -461,7 +468,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
     </section>
   }
-  const showSetup = !setupPreference && !stats.setup_activity.client_succeeded
+  const agentConnectedForSetup = agentList.some(
+    (a) => a.supports_proxy !== false && a.integration_mode !== 'config_only' && (a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured')),
+  )
+  const setupDone =
+    stats.setup_activity.client_succeeded ||
+    (stats.setup_activity.playground_succeeded && agentConnectedForSetup)
+  const showSetup = !setupPreference && !setupDone
   const partialSectionsText = failedSections
     .map((sec) => t(`overview.section_${sec}`))
     .join(t('common.list_separator'))
