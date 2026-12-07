@@ -12,7 +12,7 @@
 |---|---|---|
 | macOS | `lapwing-desktop-macos.dmg` | `lapwing-cli-macos` |
 | Windows（x86_64） | `lapwing-desktop-windows-x64.exe` | `lapwing-cli-windows-x64.exe` |
-| Linux（x86_64） | `lapwing-desktop-linux-x64` | `lapwing-cli-linux-x64` |
+| Linux（x86_64） | `lapwing-desktop-linux-x64.deb` | `lapwing-cli-linux-x64` |
 
 - **大多数用户下桌面版。** CLI 是无头服务端，不弹出窗口，靠终端和 Web 仪表盘操作。
 - **macOS 的文件是通用版（Universal）**——同一个文件在 Apple Silicon（M1–M4）和 Intel Mac 上都是原生运行，不用选芯片。
@@ -70,13 +70,14 @@ xattr -d com.apple.quarantine ./lapwing-cli-macos
 
 ### 桌面版
 
+桌面版是 `.deb` 安装包，适用于 Ubuntu、Debian、Linux Mint。用包管理器安装，WebKitGTK 运行库依赖会自动解决：
+
 ```bash
-curl -fSL -o lapwing-desktop https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64
-chmod +x ./lapwing-desktop
-./lapwing-desktop
+curl -fSL -O https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.deb
+sudo apt install ./lapwing-desktop-linux-x64.deb
 ```
 
-下载的文件默认没有执行权限，`chmod +x` 这一步必须先做一次。
+也可以在文件管理器里双击 `.deb` 安装。装好后从应用菜单启动 **Lapwing**。不要只用 `dpkg -i` 安装——它不会自动下载缺失的依赖。其他发行版请用下面的无头 CLI（无图形库依赖）。
 
 ### 无头 CLI
 
@@ -112,7 +113,7 @@ sha256sum -c checksums.sha256 --ignore-missing
 
 - **macOS 提示「已损坏」或「无法验证」**——Gatekeeper 隔离所致，按 §2 执行 `xattr` 命令。这是 ad-hoc 签名开源应用的正常现象，不代表文件损坏（有疑虑可按 §5 校验）。
 - **Windows SmartScreen 警告**——点「更多信息」→「仍要运行」（§3）。
-- **Linux/macOS 提示 "Permission denied"**——文件缺执行权限：`chmod +x <文件>`（§2/§4）。
+- **Linux/macOS 的 CLI 提示 "Permission denied"**——CLI 文件缺执行权限：`chmod +x <文件>`（§2/§4）。
 - **8399 端口被占用**——已有另一个 Lapwing 实例（或其他程序）在用该端口；先退出它，或给 CLI 设置 `PORT` 环境变量换端口。
 
 ## 9. 从源码构建

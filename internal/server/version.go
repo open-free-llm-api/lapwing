@@ -453,7 +453,7 @@ func selectPlatformDownloadURL(assets []githubReleaseAsset, goos, goarch, fallba
 	case "windows":
 		patterns = []string{"desktop-windows-x64.exe", "desktop-windows", "cli-windows-x64.exe", "windows"}
 	case "linux":
-		patterns = []string{"desktop-linux-x64", "desktop-linux", "cli-linux-x64", "linux"}
+		patterns = []string{"desktop-linux-x64.deb", "desktop-linux", "cli-linux-x64", "linux"}
 	}
 	for _, pat := range patterns {
 		for _, a := range assets {

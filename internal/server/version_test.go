@@ -68,7 +68,7 @@ func TestSelectPlatformDownloadURL(t *testing.T) {
 	assets := []githubReleaseAsset{
 		{Name: "lapwing-desktop-macos.dmg", BrowserDownloadURL: "https://example.com/lapwing-desktop-macos.dmg"},
 		{Name: "lapwing-desktop-windows-x64.exe", BrowserDownloadURL: "https://example.com/lapwing-desktop-windows-x64.exe"},
-		{Name: "lapwing-desktop-linux-x64", BrowserDownloadURL: "https://example.com/lapwing-desktop-linux-x64"},
+		{Name: "lapwing-desktop-linux-x64.deb", BrowserDownloadURL: "https://example.com/lapwing-desktop-linux-x64.deb"},
 	}
 
 	if got := selectPlatformDownloadURL(assets, "darwin", "arm64", "https://fallback"); got != "https://example.com/lapwing-desktop-macos.dmg" {
@@ -77,7 +77,7 @@ func TestSelectPlatformDownloadURL(t *testing.T) {
 	if got := selectPlatformDownloadURL(assets, "windows", "amd64", "https://fallback"); got != "https://example.com/lapwing-desktop-windows-x64.exe" {
 		t.Errorf("windows asset mismatch: got %q", got)
 	}
-	if got := selectPlatformDownloadURL(assets, "linux", "amd64", "https://fallback"); got != "https://example.com/lapwing-desktop-linux-x64" {
+	if got := selectPlatformDownloadURL(assets, "linux", "amd64", "https://fallback"); got != "https://example.com/lapwing-desktop-linux-x64.deb" {
 		t.Errorf("linux asset mismatch: got %q", got)
 	}
 	if got := selectPlatformDownloadURL(nil, "darwin", "arm64", "https://fallback"); got != "https://fallback" {
@@ -102,7 +102,7 @@ func TestCheckForUpdatesGitHubAndCaching(t *testing.T) {
 			"assets": []map[string]string{
 				{"name": "lapwing-desktop-macos.dmg", "browser_download_url": "https://example.com/lapwing-desktop-macos.dmg"},
 				{"name": "lapwing-desktop-windows-x64.exe", "browser_download_url": "https://example.com/lapwing-desktop-windows-x64.exe"},
-				{"name": "lapwing-desktop-linux-x64", "browser_download_url": "https://example.com/lapwing-desktop-linux-x64"},
+				{"name": "lapwing-desktop-linux-x64.deb", "browser_download_url": "https://example.com/lapwing-desktop-linux-x64.deb"},
 			},
 		})
 	}))

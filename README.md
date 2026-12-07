@@ -122,7 +122,7 @@ Full guides: **[Installation Guide](docs/install.md)** · **[Usage Guide](docs/u
 | :--- | :--- | :--- |
 | **macOS** (Apple Silicon & Intel Universal) | [`lapwing-desktop-macos.dmg`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-macos.dmg) | [`lapwing-cli-macos`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-macos) (Universal) |
 | **Windows** (`x86_64`) | [`lapwing-desktop-windows-x64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-windows-x64.exe) | [`lapwing-cli-windows-x64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-windows-x64.exe) |
-| **Linux** (`x86_64`) | [`lapwing-desktop-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64) | [`lapwing-cli-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64) |
+| **Linux** (`x86_64`) | [`lapwing-desktop-linux-x64.deb`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.deb) | [`lapwing-cli-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64) |
 
 #### macOS
 
@@ -153,13 +153,14 @@ xattr -dr com.apple.quarantine /Applications/Lapwing.app
 
 #### Linux
 
-**Desktop App** (single-file binary — download, make it executable, run):
+**Desktop App** (`.deb` package for Ubuntu / Debian / Mint — the package manager installs the WebKitGTK dependency automatically):
 
 ```bash
-curl -fSL -o lapwing-desktop https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64
-chmod +x lapwing-desktop
-./lapwing-desktop
+curl -fSL -O https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.deb
+sudo apt install ./lapwing-desktop-linux-x64.deb
 ```
+
+Or double-click the `.deb` in your file manager. Then launch **Lapwing** from your application menu.
 
 **Headless CLI** (for servers, SSH, or containers):
 
@@ -301,7 +302,7 @@ You can always verify the downloaded file against `checksums.sha256` on the [Rel
 <summary><strong>Windows shows a SmartScreen warning, or Linux says "Permission denied"</strong></summary>
 
 - **Windows**: Because the open-source executable does not carry a commercial EV code-signing certificate yet, Microsoft Defender SmartScreen may show a warning on first run. Click **More info** → **Run anyway**, or verify the binary hash against `checksums.sha256`.
-- **Linux**: Downloaded binaries need execute permission before they can run (`chmod +x ./lapwing-cli-linux-x64` for the CLI, `chmod +x ./lapwing-desktop-linux-x64` for the desktop app).
+- **Linux**: The CLI binary needs execute permission before it can run (`chmod +x ./lapwing-cli-linux-x64`). The desktop app ships as a `.deb` package — install it with `sudo apt install ./lapwing-desktop-linux-x64.deb` so its dependencies resolve automatically.
 
 </details>
 

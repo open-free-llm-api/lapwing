@@ -122,7 +122,7 @@ Lapwing 内置 5 类上游适配器，可将官方按量付费 API、免费额�
 | :--- | :--- | :--- |
 | **macOS**（Apple Silicon & Intel 通用） | [`lapwing-desktop-macos.dmg`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-macos.dmg) | [`lapwing-cli-macos`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-macos)（通用版） |
 | **Windows**（`x86_64`） | [`lapwing-desktop-windows-x64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-windows-x64.exe) | [`lapwing-cli-windows-x64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-windows-x64.exe) |
-| **Linux**（`x86_64`） | [`lapwing-desktop-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64) | [`lapwing-cli-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64) |
+| **Linux**（`x86_64`） | [`lapwing-desktop-linux-x64.deb`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.deb) | [`lapwing-cli-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64) |
 
 #### macOS 安装指南
 
@@ -153,13 +153,14 @@ xattr -dr com.apple.quarantine /Applications/Lapwing.app
 
 #### Linux 安装指南
 
-**桌面端**（单文件二进制，下载后赋予执行权限即可运行）：
+**桌面端**（`.deb` 安装包，适用于 Ubuntu / Debian / Mint——WebKitGTK 依赖由包管理器自动装好）：
 
 ```bash
-curl -fSL -o lapwing-desktop https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64
-chmod +x lapwing-desktop
-./lapwing-desktop
+curl -fSL -O https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.deb
+sudo apt install ./lapwing-desktop-linux-x64.deb
 ```
+
+也可以在文件管理器里双击 `.deb` 安装。装好后从应用菜单启动 **Lapwing**。
 
 **无头 CLI**（适合服务器、SSH 与容器环境）：
 
@@ -301,7 +302,7 @@ xattr -d com.apple.quarantine ./lapwing-cli-macos
 <summary><strong>Windows 弹出 SmartScreen 警告，或 Linux 提示无执行权限怎么办？</strong></summary>
 
 - **Windows**：由于开源版本暂未购买商业 EV 代码签名证书，首次运行可能触发 Microsoft Defender SmartScreen 提示，点击 **「更多信息」→「仍要运行」** 即可（也可先核对 `checksums.sha256`）。
-- **Linux**：下载的二进制需要先赋予可执行权限才能运行（CLI 版 `chmod +x ./lapwing-cli-linux-x64`，桌面版 `chmod +x ./lapwing-desktop-linux-x64`）。
+- **Linux**：CLI 版二进制需要先赋予可执行权限才能运行（`chmod +x ./lapwing-cli-linux-x64`）。桌面版是 `.deb` 安装包，用 `sudo apt install ./lapwing-desktop-linux-x64.deb` 安装，依赖会自动解决。
 
 </details>
 

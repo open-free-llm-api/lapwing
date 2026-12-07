@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lapwing
+Comment=Local Multi-Protocol AI Gateway for Coding Agents
+Exec=/usr/bin/lapwing-desktop %u
+Icon=lapwing
+Terminal=false
+Categories=Development;Utility;
+MimeType=x-scheme-handler/lapwing;
+StartupNotify=true
+StartupWMClass=Lapwing

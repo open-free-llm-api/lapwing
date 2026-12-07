@@ -61,6 +61,14 @@ jobs:
         run: |
           ./scripts/build_all.sh
 
+      - name: Package Linux Desktop (.deb via nfpm)
+        env:
+          VERSION: ${{ steps.get_version.outputs.version }}
+        run: |
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          nfpm pkg --config packaging/nfpm.yaml --packager deb --target dist/release/lapwing-desktop-linux-x64.deb
+
       - name: Build Headless CLI Binaries
         env:
           VERSION: ${{ steps.get_version.outputs.version }}
@@ -89,7 +97,7 @@ jobs:
           files: |
             dist/release/lapwing-desktop-macos.dmg
             dist/release/lapwing-desktop-windows-x64.exe
-            dist/release/lapwing-desktop-linux-x64
+            dist/release/lapwing-desktop-linux-x64.deb
             dist/release/lapwing-cli-macos
             dist/release/lapwing-cli-linux-x64
             dist/release/lapwing-cli-windows-x64.exe
@@ -104,7 +112,7 @@ jobs:
             |---|---|---|
             | Windows | `lapwing-desktop-windows-x64.exe` | Double-click — no install, no extraction |
             | macOS | `lapwing-desktop-macos.dmg` | Open it, drag Lapwing into Applications |
-            | Linux | `lapwing-desktop-linux-x64` | `chmod +x` the file, then run it |
+            | Linux (Ubuntu / Debian / Mint) | `lapwing-desktop-linux-x64.deb` | Double-click to install, or `sudo apt install ./lapwing-desktop-linux-x64.deb` — then launch Lapwing from your app menu |
 
             **Most users only need the desktop app above.** The `lapwing-cli-*` files are the headless server for terminals and servers — no window opens if you run those. `checksums.sha256` only verifies downloads, and the "Source code" archives at the bottom are the raw source code, not the app.
 
@@ -114,6 +122,6 @@ jobs:
               `xattr -dr com.apple.quarantine /Applications/Lapwing.app`
             - **macOS CLI**: `chmod +x ./lapwing-cli-macos && xattr -d com.apple.quarantine ./lapwing-cli-macos`
             - **Windows**: if SmartScreen says "Windows protected your PC", click **More info** → **Run anyway**. No administrator rights are needed.
-            - **Linux**: downloaded files are not executable yet — run `chmod +x` on the file once, then launch it.
+            - **Linux**: install the `.deb` with your package manager (double-click, or `sudo apt install ./…`) so the WebKitGTK dependency is resolved automatically — do not use `dpkg -i` alone, it cannot fetch dependencies. The CLI file still needs `chmod +x` once before running.
 
             Full installation guide: [docs/install.md](https://github.com/open-free-llm-api/lapwing/blob/main/docs/install.md) · 中文说明见 [README_ZH.md](https://github.com/open-free-llm-api/lapwing/blob/main/README_ZH.md)。

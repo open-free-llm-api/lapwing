@@ -12,7 +12,7 @@ Every release ships exactly six files — a desktop app and a headless CLI per s
 |---|---|---|
 | macOS | `lapwing-desktop-macos.dmg` | `lapwing-cli-macos` |
 | Windows (x86_64) | `lapwing-desktop-windows-x64.exe` | `lapwing-cli-windows-x64.exe` |
-| Linux (x86_64) | `lapwing-desktop-linux-x64` | `lapwing-cli-linux-x64` |
+| Linux (x86_64) | `lapwing-desktop-linux-x64.deb` | `lapwing-cli-linux-x64` |
 
 - **Most users want the desktop app.** The CLI is a headless server: it opens no window and is driven from the terminal and the web dashboard.
 - **macOS files are Universal** — one file runs natively on both Apple Silicon (M1–M4) and Intel Macs. There is nothing to choose.
@@ -70,13 +70,14 @@ Then open the dashboard at `http://127.0.0.1:8399`.
 
 ### Desktop app
 
+The desktop app ships as a `.deb` package for Ubuntu, Debian, and Linux Mint. Install it through the package manager so the WebKitGTK runtime dependency is resolved automatically:
+
 ```bash
-curl -fSL -o lapwing-desktop https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64
-chmod +x ./lapwing-desktop
-./lapwing-desktop
+curl -fSL -O https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.deb
+sudo apt install ./lapwing-desktop-linux-x64.deb
 ```
 
-Downloaded files are not executable by default — the `chmod +x` step is required once.
+You can also double-click the `.deb` in your file manager. Afterwards, launch **Lapwing** from your application menu. Do not install with `dpkg -i` alone — it cannot download missing dependencies. On other distributions, use the headless CLI below, which has no GUI dependency.
 
 ### Headless CLI
 
@@ -112,7 +113,7 @@ Download the newest file for your system from the [latest release](https://githu
 
 - **macOS says "damaged" or "cannot be verified"** — Gatekeeper quarantine; run the `xattr` command in §2. This is expected for ad-hoc signed open-source builds and does not mean the download is corrupt (verify with §5 if in doubt).
 - **Windows SmartScreen warning** — click **More info** → **Run anyway** (§3).
-- **Linux/macOS says "Permission denied"** — the file needs execute permission: `chmod +x <file>` (§2/§4).
+- **Linux/macOS CLI says "Permission denied"** — the CLI file needs execute permission: `chmod +x <file>` (§2/§4).
 - **Port 8399 already in use** — another Lapwing instance (or another app) is holding the port; quit it first, or set the `PORT` environment variable for the CLI.
 
 ## 9. Build from source

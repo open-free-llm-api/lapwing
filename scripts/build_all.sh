@@ -51,11 +51,10 @@ if [ -f "dist/windows/Lapwing.exe" ]; then
   cp "dist/windows/Lapwing.exe" "dist/release/lapwing-desktop-windows-x64.exe"
 fi
 
-# Linux: single-file executable
-if [ -f "dist/linux/lapwing" ]; then
-  cp "dist/linux/lapwing" "dist/release/lapwing-desktop-linux-x64"
-  chmod +x "dist/release/lapwing-desktop-linux-x64"
-fi
+# Linux desktop ships as a .deb package (built by the release workflow via
+# nfpm from dist/linux/lapwing, see packaging/nfpm.yaml) so the package
+# manager resolves the WebKitGTK dependency automatically. The bare binary
+# stays in dist/linux/ as the packaging input and is not published.
 
 if command -v shasum >/dev/null 2>&1; then
   (cd dist/release && shasum -a 256 lapwing-* > checksums.sha256 || true)
