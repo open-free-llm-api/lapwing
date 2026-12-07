@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	defaultLLMFlushPeriod       = 1 * time.Hour
-	defaultShutdownFlushTimeout = 2 * time.Second
+	defaultLLMFlushPeriod       = 5 * time.Minute
+	defaultShutdownFlushTimeout = 3 * time.Second
 	maxLLMAggregateBuckets      = 64
 	maxAggregateCount           = 100000000
 	maxWindowSeconds            = 86400
+	maxFlushAttempts            = 3
 )
 
 type llmUsageKey struct {
@@ -39,6 +40,7 @@ type llmUsageBucket struct {
 	statusCode      int
 	mixedStatusCode bool
 	windowStartedAt time.Time
+	flushAttempts   int
 }
 
 type llmErrorKey struct {
@@ -57,6 +59,7 @@ type llmErrorBucket struct {
 	durationSumMs   int64
 	streamCount     int
 	windowStartedAt time.Time
+	flushAttempts   int
 }
 
 type drainedUsageEntry struct {
@@ -367,7 +370,45 @@ func (a *llmAggregator) drain() ([]drainedUsageEntry, []drainedErrorEntry) {
 	return usageEntries, errorEntries
 }
 
+func (a *llmAggregator) requeueUsage(entries []drainedUsageEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, entry := range entries {
+		if entry.bucket.flushAttempts >= maxFlushAttempts {
+			continue
+		}
+		b := entry.bucket
+		b.flushAttempts++
+		dst := a.getOrCreateUsageBucketLocked(entry.key, b.windowStartedAt)
+		mergeUsageBucket(dst, &b)
+	}
+}
+
+func (a *llmAggregator) requeueError(entries []drainedErrorEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, entry := range entries {
+		if entry.bucket.flushAttempts >= maxFlushAttempts {
+			continue
+		}
+		b := entry.bucket
+		b.flushAttempts++
+		dst := a.getOrCreateErrorBucketLocked(entry.key, b.windowStartedAt)
+		mergeErrorBucket(dst, &b)
+	}
+}
+
 func mergeUsageBucket(dst, src *llmUsageBucket) {
+	if dst.requestCount == 0 {
+		*dst = *src
+		return
+	}
 	dst.requestCount = clampInt(dst.requestCount+src.requestCount, 0, maxAggregateCount)
 	dst.successCount = clampInt(dst.successCount+src.successCount, 0, maxAggregateCount)
 	dst.errorCount = clampInt(dst.errorCount+src.errorCount, 0, maxAggregateCount)
@@ -387,15 +428,25 @@ func mergeUsageBucket(dst, src *llmUsageBucket) {
 	if !src.windowStartedAt.IsZero() && (dst.windowStartedAt.IsZero() || src.windowStartedAt.Before(dst.windowStartedAt)) {
 		dst.windowStartedAt = src.windowStartedAt
 	}
+	if src.flushAttempts > dst.flushAttempts {
+		dst.flushAttempts = src.flushAttempts
+	}
 }
 
 func mergeErrorBucket(dst, src *llmErrorBucket) {
+	if dst.errorCount == 0 {
+		*dst = *src
+		return
+	}
 	dst.errorCount = clampInt(dst.errorCount+src.errorCount, 0, maxAggregateCount)
 	dst.failoverCount = clampInt(dst.failoverCount+src.failoverCount, 0, maxAggregateCount)
 	dst.streamCount = clampInt(dst.streamCount+src.streamCount, 0, maxAggregateCount)
 	dst.durationSumMs += src.durationSumMs
 	if !src.windowStartedAt.IsZero() && (dst.windowStartedAt.IsZero() || src.windowStartedAt.Before(dst.windowStartedAt)) {
 		dst.windowStartedAt = src.windowStartedAt
+	}
+	if src.flushAttempts > dst.flushAttempts {
+		dst.flushAttempts = src.flushAttempts
 	}
 }
 

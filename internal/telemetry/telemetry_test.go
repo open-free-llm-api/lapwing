@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -2139,5 +2141,149 @@ func TestLLMAggregatorTTFTNeverExceedsDuration(t *testing.T) {
 	b3 := usageByModel["fast-local"]
 	if dur, ttft := b3["duration_ms"].(float64), b3["ttft_ms"].(float64); dur != 0 || ttft != 0 || ttft > dur {
 		t.Fatalf("bucket 3 expected duration_ms=0 and ttft_ms=0, got dur=%v ttft=%v", dur, ttft)
+	}
+}
+
+func TestTelemetryProxyFailureFallsBackToDirect(t *testing.T) {
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
+
+	// Allocate and immediately close a local port to simulate a dead configured proxy (e.g. 127.0.0.1:7890 down).
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen dead port: %v", err)
+	}
+	deadAddr := deadLn.Addr().String()
+	_ = deadLn.Close()
+
+	deadProxyURL, _ := url.Parse("http://" + deadAddr)
+	tr := &http.Transport{Proxy: http.ProxyURL(deadProxyURL)}
+	defer tr.CloseIdleConnections()
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		HTTPClient:     &http.Client{Transport: tr},
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		HTTPTimeout:    2 * time.Second,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+
+	c.TrackCloudSync("catalog_restore")
+	c.Close()
+
+	evs := waitForEventCount(t, ch, 1, 2*time.Second)
+	if evs[0].Payload.Event != EventCloudSync || evs[0].Payload.Properties["action"] != "catalog_restore" {
+		t.Fatalf("expected catalog_restore delivered via direct fallback, got %+v", evs[0].Payload)
+	}
+}
+
+func TestTelemetryFlushLLMRequeuesFailedBucketsAndRetries(t *testing.T) {
+	clearTelemetryEnv(t)
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+
+	var (
+		mu       sync.Mutex
+		received []EventPayload
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if failFirst.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var p EventPayload
+		if json.Unmarshal(body, &p) == nil {
+			mu.Lock()
+			received = append(received, p)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "GCP",
+		ProviderType: "gcp",
+		Model:        "gemini-2.5-flash",
+		Protocol:     ProtocolOpenAIChat,
+		Success:      true,
+		StatusCode:   200,
+		InputTokens:  100,
+		OutputTokens: 50,
+		DurationMs:   400,
+	})
+
+	// First flush fails with HTTP 503 -> bucket must be requeued rather than dropped.
+	c.FlushLLM()
+	if !c.llmAgg.hasPending() {
+		t.Fatal("expected failed LLM bucket to be requeued for retry")
+	}
+
+	// Second flush succeeds -> delivers preserved count, status_code=200, and normalized provider_type=gcp_vertex_ai.
+	failFirst.Store(false)
+	c.FlushLLM()
+	c.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 1 {
+		t.Fatalf("expected 1 retried LLM event, got %d (%+v)", len(received), received)
+	}
+	props := received[0].Properties
+	if props["request_count"] != float64(1) || props["status_code"] != float64(200) || props["provider_type"] != "gcp_vertex_ai" {
+		t.Fatalf("unexpected retried properties: %+v", props)
+	}
+}
+
+func TestTelemetryCloseDrainsQueuedProductEvents(t *testing.T) {
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	// Enqueue events WITHOUT starting runLoop to guarantee Close() drains c.queue directly.
+	c.TrackAgentAction("claude", "connect")
+	c.TrackCloudSync("catalog_restore")
+	c.Close()
+
+	evs := waitForEventCount(t, ch, 2, 2*time.Second)
+	actions := map[string]bool{}
+	for _, ev := range evs {
+		if act, ok := ev.Payload.Properties["action"].(string); ok {
+			actions[act] = true
+		}
+	}
+	if !actions["connect"] || !actions["catalog_restore"] {
+		t.Fatalf("expected Close() to drain both queued events, got actions=%+v", actions)
 	}
 }

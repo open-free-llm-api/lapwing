@@ -199,9 +199,6 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 		cloudCancel, cloudDone := g.cloudCancel, g.cloudDone
 		telemetryCancel := g.telemetryCancel
 		g.rewireMu.Unlock()
-		if telemetryCancel != nil {
-			telemetryCancel()
-		}
 		if cloudCancel != nil {
 			cloudCancel()
 			select {
@@ -220,6 +217,9 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 		}
 		if g.HttpServer != nil {
 			g.shutdownErr = g.HttpServer.Shutdown(ctx)
+		}
+		if telemetryCancel != nil {
+			telemetryCancel()
 		}
 		if g.Server != nil {
 			g.Server.CloseTelemetry()

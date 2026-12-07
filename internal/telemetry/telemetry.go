@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -25,8 +26,9 @@ const (
 	defaultStartupDelay    = 5 * time.Second
 	defaultHeartbeatCheck  = 1 * time.Hour
 	defaultHeartbeatPeriod = 24 * time.Hour
-	defaultHTTPTimeout     = 5 * time.Second
+	defaultHTTPTimeout     = 10 * time.Second
 	eventQueueCapacity     = 128
+	llmFlushConcurrency    = 4
 )
 
 // Snapshot contains only privacy-safe aggregate runtime metadata collected from the local gateway.
@@ -114,6 +116,9 @@ type Client struct {
 	store                *store
 	llmAgg               *llmAggregator
 	httpClient           *http.Client
+	directMu             sync.Mutex
+	directClient         *http.Client
+	directTransport      *http.Transport
 	endpoint             string
 	snapshotFn           SnapshotFunc
 	liteSnapshotFn       SnapshotFunc
@@ -131,9 +136,11 @@ type Client struct {
 	version   string
 	osVersion string
 
-	queue    chan EventPayload
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	queue          chan EventPayload
+	stopCh         chan struct{}
+	stopOnce       sync.Once
+	canceledMu     sync.Mutex
+	canceledEvents []EventPayload
 
 	lifeMu  sync.Mutex
 	started bool
@@ -505,8 +512,8 @@ func (c *Client) Start(ctx context.Context) {
 }
 
 // Close stops the background goroutine cleanly, cancels any in-flight telemetry HTTP request,
-// flushes pending aggregated LLM usage/error buckets within a short bounded timeout,
-// and waits for shutdown to complete. Safe to call multiple times.
+// drains queued product events and flushes pending aggregated LLM usage/error buckets within
+// a short bounded timeout, and waits for shutdown to complete. Safe to call multiple times.
 func (c *Client) Close() {
 	if c == nil {
 		return
@@ -524,11 +531,74 @@ func (c *Client) Close() {
 	})
 	c.wg.Wait()
 
-	if c.llmAgg != nil && c.llmAgg.hasPending() {
+	queued := c.drainQueue()
+	hasLLM := c.llmAgg != nil && c.llmAgg.hasPending()
+	if len(queued) > 0 || hasLLM {
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), c.shutdownFlushTimeout)
 		defer flushCancel()
-		c.flushLLM(flushCtx)
+		if len(queued) > 0 {
+			c.flushQueuedEvents(flushCtx, queued)
+		}
+		if hasLLM && flushCtx.Err() == nil {
+			c.flushLLM(flushCtx, false)
+		}
 	}
+
+	c.directMu.Lock()
+	if c.directTransport != nil {
+		c.directTransport.CloseIdleConnections()
+	}
+	c.directMu.Unlock()
+}
+
+func (c *Client) drainQueue() []EventPayload {
+	c.canceledMu.Lock()
+	out := c.canceledEvents
+	c.canceledEvents = nil
+	c.canceledMu.Unlock()
+	for {
+		select {
+		case ev := <-c.queue:
+			out = append(out, ev)
+		default:
+			return out
+		}
+	}
+}
+
+func (c *Client) flushQueuedEvents(ctx context.Context, events []EventPayload) {
+	if len(events) == 0 {
+		return
+	}
+	snap := c.takeLiteSnapshot()
+	st := c.evaluateState(snap.ConfigEnabled, snap.Version)
+	if !st.effectiveActive {
+		return
+	}
+	workers := llmFlushConcurrency
+	if len(events) < workers {
+		workers = len(events)
+	}
+	jobs := make(chan EventPayload, len(events))
+	for _, ev := range events {
+		jobs <- ev
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for ev := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				c.deliverWithState(ctx, st, ev)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (c *Client) runLoop(ctx context.Context) {
@@ -559,14 +629,18 @@ func (c *Client) runLoop(ctx context.Context) {
 		case <-c.stopCh:
 			return
 		case ev := <-c.queue:
-			c.deliverEvent(ctx, ev)
+			if !c.deliverEvent(ctx, ev) && ctx.Err() != nil {
+				c.canceledMu.Lock()
+				c.canceledEvents = append(c.canceledEvents, ev)
+				c.canceledMu.Unlock()
+			}
 		case <-startupCh:
 			startupCh = nil
 			c.sendStartupAndMaybeHeartbeat(ctx)
 		case <-hbTicker.C:
 			c.maybeSendHeartbeat(ctx)
 		case <-llmTicker.C:
-			c.flushLLM(ctx)
+			c.flushLLM(ctx, true)
 		}
 	}
 }
@@ -706,10 +780,10 @@ func (c *Client) FlushLLM() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	c.flushLLM(ctx)
+	c.flushLLM(ctx, true)
 }
 
-func (c *Client) flushLLM(ctx context.Context) {
+func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 	if c == nil || c.llmAgg == nil {
 		return
 	}
@@ -731,10 +805,16 @@ func (c *Client) flushLLM(ctx context.Context) {
 
 	ts := now.Format(time.RFC3339)
 
-	for _, entry := range usageEntries {
-		if ctx.Err() != nil {
-			return
-		}
+	type flushJob struct {
+		payload  EventPayload
+		isError  bool
+		usageIdx int
+		errorIdx int
+	}
+	usageJobs := make([]flushJob, 0, len(usageEntries))
+	errorJobs := make([]flushJob, 0, len(errorEntries))
+
+	for idx, entry := range usageEntries {
 		k := entry.key
 		b := entry.bucket
 		props := c.buildBaseProperties(snap)
@@ -779,19 +859,18 @@ func (c *Client) flushLLM(ctx context.Context) {
 		}
 		props["window_seconds"] = computeWindowSeconds(b.windowStartedAt, now)
 
-		payload := EventPayload{
-			Event:      EventLLMRequest,
-			DistinctID: installID,
-			Timestamp:  ts,
-			Properties: SanitizeProperties(EventLLMRequest, props),
-		}
-		c.deliverWithState(ctx, st, payload)
+		usageJobs = append(usageJobs, flushJob{
+			payload: EventPayload{
+				Event:      EventLLMRequest,
+				DistinctID: installID,
+				Timestamp:  ts,
+				Properties: SanitizeProperties(EventLLMRequest, props),
+			},
+			usageIdx: idx,
+		})
 	}
 
-	for _, entry := range errorEntries {
-		if ctx.Err() != nil {
-			return
-		}
+	for idx, entry := range errorEntries {
 		k := entry.key
 		b := entry.bucket
 		props := c.buildBaseProperties(snap)
@@ -818,13 +897,75 @@ func (c *Client) flushLLM(ctx context.Context) {
 		props["duration_ms"] = roundedAvgInt64(b.durationSumMs, b.errorCount)
 		props["window_seconds"] = computeWindowSeconds(b.windowStartedAt, now)
 
-		payload := EventPayload{
-			Event:      EventLLMError,
-			DistinctID: installID,
-			Timestamp:  ts,
-			Properties: SanitizeProperties(EventLLMError, props),
+		errorJobs = append(errorJobs, flushJob{
+			payload: EventPayload{
+				Event:      EventLLMError,
+				DistinctID: installID,
+				Timestamp:  ts,
+				Properties: SanitizeProperties(EventLLMError, props),
+			},
+			isError:  true,
+			errorIdx: idx,
+		})
+	}
+
+	deliveredUsage := make([]bool, len(usageEntries))
+	deliveredError := make([]bool, len(errorEntries))
+
+	runPhase := func(phaseJobs []flushJob) {
+		if len(phaseJobs) == 0 || ctx.Err() != nil {
+			return
 		}
-		c.deliverWithState(ctx, st, payload)
+		workers := llmFlushConcurrency
+		if len(phaseJobs) < workers {
+			workers = len(phaseJobs)
+		}
+		jobCh := make(chan flushJob, len(phaseJobs))
+		for _, j := range phaseJobs {
+			jobCh <- j
+		}
+		close(jobCh)
+
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					if ctx.Err() != nil {
+						continue
+					}
+					if c.deliverWithState(ctx, st, j.payload) {
+						if j.isError {
+							deliveredError[j.errorIdx] = true
+						} else {
+							deliveredUsage[j.usageIdx] = true
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	runPhase(usageJobs)
+	runPhase(errorJobs)
+
+	if requeueOnFailure {
+		var failedUsage []drainedUsageEntry
+		for i, ok := range deliveredUsage {
+			if !ok {
+				failedUsage = append(failedUsage, usageEntries[i])
+			}
+		}
+		var failedError []drainedErrorEntry
+		for i, ok := range deliveredError {
+			if !ok {
+				failedError = append(failedError, errorEntries[i])
+			}
+		}
+		c.llmAgg.requeueUsage(failedUsage)
+		c.llmAgg.requeueError(failedError)
 	}
 }
 
@@ -868,17 +1009,57 @@ func (c *Client) enqueueEvent(event string, extra map[string]interface{}) {
 	}
 }
 
-func (c *Client) deliverEvent(ctx context.Context, payload EventPayload) {
+func (c *Client) deliverEvent(ctx context.Context, payload EventPayload) bool {
 	snap := c.takeLiteSnapshot()
 	st := c.evaluateState(snap.ConfigEnabled, snap.Version)
 	if !st.effectiveActive {
-		return
+		return true
 	}
-	c.deliverWithState(ctx, st, payload)
+	return c.deliverWithState(ctx, st, payload)
 }
 
 func isRunningUnderGoTest() bool {
 	return flag.Lookup("test.v") != nil
+}
+
+func usesConfiguredProxy(tr http.RoundTripper, req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	var ht *http.Transport
+	switch t := tr.(type) {
+	case *http.Transport:
+		ht = t
+	case interface{ Current() *http.Transport }:
+		ht = t.Current()
+	}
+	if ht == nil || ht.Proxy == nil {
+		return false
+	}
+	pURL, err := ht.Proxy(req)
+	return err == nil && pURL != nil
+}
+
+func (c *Client) directHTTPClient() *http.Client {
+	c.directMu.Lock()
+	defer c.directMu.Unlock()
+	if c.directClient == nil {
+		c.directTransport = &http.Transport{
+			Proxy: nil,
+			DialContext: (&net.Dialer{
+				Timeout:   5 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:   true,
+			IdleConnTimeout:     30 * time.Second,
+			TLSHandshakeTimeout: 8 * time.Second,
+		}
+		c.directClient = &http.Client{
+			Transport: c.directTransport,
+			Timeout:   c.httpTimeout,
+		}
+	}
+	return c.directClient
 }
 
 func (c *Client) deliverWithState(ctx context.Context, st effectiveState, payload EventPayload) bool {
@@ -909,18 +1090,36 @@ func (c *Client) deliverWithState(ctx context.Context, st effectiveState, payloa
 	reqCtx, cancel := context.WithTimeout(ctx, c.httpTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, st.postURL, bytes.NewReader(body))
-	if err != nil {
-		return false
-	}
 	uaVersion := c.getVersion()
 	if pv, ok := payload.Properties["version"].(string); ok && pv != "" {
 		uaVersion = pv
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Lapwing/"+uaVersion)
+
+	buildReq := func(rctx context.Context) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(rctx, http.MethodPost, st.postURL, bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "Lapwing/"+uaVersion)
+		return req, nil
+	}
+
+	req, err := buildReq(reqCtx)
+	if err != nil {
+		return false
+	}
 
 	resp, err := c.httpClient.Do(req)
+	if err != nil && ctx.Err() == nil && usesConfiguredProxy(c.httpClient.Transport, req) {
+		// If a configured/system proxy is unreachable or timed out while the parent
+		// context is still active, fall back once to a direct connection.
+		directCtx, directCancel := context.WithTimeout(ctx, c.httpTimeout)
+		defer directCancel()
+		if directReq, reqErr := buildReq(directCtx); reqErr == nil {
+			resp, err = c.directHTTPClient().Do(directReq)
+		}
+	}
 	if err != nil {
 		return false
 	}

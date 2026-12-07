@@ -489,9 +489,10 @@ func ResolveAssetPath(relPath string) string {
 	return relPath
 }
 
-// BuildHTTPTransport builds a pooled http.Transport using proxyURL when set, falling back to environment proxies.
+// BuildHTTPTransport builds a pooled http.Transport using proxyURL when explicitly set,
+// otherwise automatically following environment and OS system proxy settings (direct if none).
 func BuildHTTPTransport(proxyURL string) *http.Transport {
-	proxyFunc := http.ProxyFromEnvironment
+	proxyFunc := AutoProxyFunc
 	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
 		if pURL, err := url.Parse(trimmed); err == nil && pURL.Scheme != "" && pURL.Host != "" {
 			proxyFunc = http.ProxyURL(pURL)
@@ -549,18 +550,18 @@ func LoadConfig(path string) (*Config, error) {
 	path = ResolveConfigPath(path)
 
 	cfg := &Config{
-		Host:            getEnv("HOST", "127.0.0.1"),
-		Port:            getEnv("PORT", DefaultPort),
-		ProxyURL:        getEnv("HTTP_PROXY_URL", "http://127.0.0.1:7890"),
-		DBPath:          GetDefaultDBPath(),
-		APIKey:          getEnv("GATEWAY_API_KEY", ""),
-		DefaultModel:    getEnv("DEFAULT_MODEL", "gemini-3.8-flash"),
+		Host:         getEnv("HOST", "127.0.0.1"),
+		Port:         getEnv("PORT", DefaultPort),
+		ProxyURL:     getEnv("HTTP_PROXY_URL", ""),
+		DBPath:       GetDefaultDBPath(),
+		APIKey:       getEnv("GATEWAY_API_KEY", ""),
+		DefaultModel: getEnv("DEFAULT_MODEL", "gemini-3.8-flash"),
 		// No provider is enabled by default: the seeded presets below carry no
 		// credentials, so a new user enables one explicitly after configuring
 		// it. Stored state (SQLite/TOML) overrides this on later runs.
-		ActiveProviders: []string{},
-		AffinityPolicy:  "sticky",
-		AllowLAN:        os.Getenv("ALLOW_LAN") == "true",
+		ActiveProviders:  []string{},
+		AffinityPolicy:   "sticky",
+		AllowLAN:         os.Getenv("ALLOW_LAN") == "true",
 		AutoFallback:     BoolPtr(true),
 		LaunchAtLogin:    BoolPtr(true),
 		MinimizeToTray:   BoolPtr(true),

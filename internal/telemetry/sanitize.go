@@ -194,13 +194,13 @@ func NormalizeAgentID(raw string) string {
 // Unknown or custom provider types return "" and are dropped.
 func NormalizeProviderType(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "gcp_vertex_ai", "vertex_ai":
+	case "gcp_vertex_ai", "vertex_ai", "gcp":
 		return "gcp_vertex_ai"
 	case "google_ai_studio", "ai_studio":
 		return "google_ai_studio"
 	case "anthropic_messages", "anthropic", "anthropic_compatible":
 		return "anthropic_messages"
-	case "openai_responses":
+	case "openai_responses", "responses":
 		return "openai_responses"
 	case "openai_compatible", "openai_chat", "openrouter", "nvidia":
 		return "openai_compatible"
@@ -287,6 +287,8 @@ func NormalizeCloudAction(raw string) string {
 		return "catalog_claim"
 	case "catalog_update":
 		return "catalog_update"
+	case "catalog_restore":
+		return "catalog_restore"
 	case "sync":
 		return "sync"
 	case "pro_gate_hit":

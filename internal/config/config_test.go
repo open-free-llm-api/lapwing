@@ -3,11 +3,13 @@ package config
 import (
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -104,7 +106,7 @@ func TestStoreRoundTripAndClonePreservesVertexAuthFields(t *testing.T) {
 	}
 }
 
-func TestDefaultProxyURLKeptAndNoHardcodedProjectID(t *testing.T) {
+func TestDefaultProxyURLEmptyAutoAndNoHardcodedProjectID(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HTTP_PROXY_URL", "")
 	t.Setenv("GCP_PROJECT_ID", "")
@@ -116,13 +118,23 @@ func TestDefaultProxyURLKeptAndNoHardcodedProjectID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if cfg.ProxyURL != "http://127.0.0.1:7890" {
-		t.Fatalf("expected default ProxyURL http://127.0.0.1:7890, got %q", cfg.ProxyURL)
+	if cfg.ProxyURL != "" {
+		t.Fatalf("expected empty default ProxyURL (auto system/env/direct), got %q", cfg.ProxyURL)
 	}
 	for _, p := range cfg.Providers {
 		if p.Name == "gcp" && p.ProjectID != "" {
 			t.Fatalf("expected empty default ProjectID for gcp provider, got %q", p.ProjectID)
 		}
+	}
+
+	// Explicit HTTP_PROXY_URL env override continues to work.
+	t.Setenv("HTTP_PROXY_URL", "http://127.0.0.1:7890")
+	cfgEnv, err := LoadConfig("")
+	if err != nil {
+		t.Fatalf("LoadConfig with HTTP_PROXY_URL failed: %v", err)
+	}
+	if cfgEnv.ProxyURL != "http://127.0.0.1:7890" {
+		t.Fatalf("expected HTTP_PROXY_URL override preserved, got %q", cfgEnv.ProxyURL)
 	}
 }
 
@@ -517,5 +529,101 @@ func TestDeactivateProviderHandlesExplicitAndNilActiveProviders(t *testing.T) {
 	}
 	if cfgNil.ActiveProviders == nil || strings.Join(cfgNil.ActiveProviders, ",") != "p2" {
 		t.Fatalf("expected materialized ActiveProviders=[p2], got %#v", cfgNil.ActiveProviders)
+	}
+}
+
+func TestSystemProxyParsersAndAutoProxyPrecedence(t *testing.T) {
+	// 1. Parse macOS `scutil --proxy` output
+	scutilSample := `<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+    2 : *.internal.corp
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7891
+  SOCKSProxy : 127.0.0.1
+}`
+	macCfg := parseDarwinScutilProxy(scutilSample)
+	if macCfg.HTTPSProxy == nil || macCfg.HTTPSProxy.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("unexpected macOS HTTPS proxy: %v", macCfg.HTTPSProxy)
+	}
+	if macCfg.SOCKSProxy == nil || macCfg.SOCKSProxy.String() != "socks5://127.0.0.1:7891" {
+		t.Fatalf("unexpected macOS SOCKS proxy: %v", macCfg.SOCKSProxy)
+	}
+	reqBypass, _ := http.NewRequest("GET", "https://api.internal.corp/v1", nil)
+	if got := macCfg.proxyForRequest(reqBypass); got != nil {
+		t.Fatalf("expected bypass rule to skip proxy, got %v", got)
+	}
+	reqLinkLocal, _ := http.NewRequest("GET", "http://169.254.169.254/latest", nil)
+	if got := macCfg.proxyForRequest(reqLinkLocal); got != nil {
+		t.Fatalf("expected CIDR 169.254/16 bypass, got %v", got)
+	}
+	reqExt, _ := http.NewRequest("GET", "https://telemetry.freellm.net/v1/events", nil)
+	if got := macCfg.proxyForRequest(reqExt); got == nil || got.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("expected external HTTPS request to use macOS proxy, got %v", got)
+	}
+
+	// 2. Parse Windows Internet Settings ProxyServer (both single host:port and scheme map)
+	winSingle := parseWindowsProxyServer("127.0.0.1:10809", "localhost;*.corp.net;<local>")
+	if winSingle.HTTPSProxy == nil || winSingle.HTTPSProxy.String() != "http://127.0.0.1:10809" {
+		t.Fatalf("unexpected Windows single proxy: %v", winSingle.HTTPSProxy)
+	}
+	reqIntranet, _ := http.NewRequest("GET", "http://intranet/api", nil)
+	if got := winSingle.proxyForRequest(reqIntranet); got != nil {
+		t.Fatalf("expected <local> rule to bypass single-label host, got %v", got)
+	}
+	winMapped := parseWindowsProxyServer("http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080", "")
+	if winMapped.HTTPProxy.String() != "http://127.0.0.1:8080" || winMapped.HTTPSProxy.String() != "http://127.0.0.1:8443" || winMapped.SOCKSProxy.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("unexpected Windows mapped proxy: %+v", winMapped)
+	}
+
+	// 3. AutoProxyFunc precedence: loopback always direct -> env beats OS -> OS fallback -> direct
+	origFetch := sysProxyFetchFn
+	origOverridden := sysProxyFetchOverridden
+	t.Cleanup(func() {
+		sysProxyMu.Lock()
+		sysProxyFetchFn = origFetch
+		sysProxyFetchOverridden = origOverridden
+		sysProxyCached = systemProxyConfig{}
+		sysProxyAt = time.Time{}
+		sysProxyMu.Unlock()
+	})
+	sysProxyMu.Lock()
+	sysProxyFetchFn = func() systemProxyConfig { return macCfg }
+	sysProxyFetchOverridden = true
+	sysProxyAt = time.Time{}
+	sysProxyMu.Unlock()
+
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("ALL_PROXY", "")
+
+	reqLocal, _ := http.NewRequest("GET", "http://127.0.0.1:11434/v1/models", nil)
+	if got, err := AutoProxyFunc(reqLocal); err != nil || got != nil {
+		t.Fatalf("expected loopback request to bypass system proxy, got %v err=%v", got, err)
+	}
+	if got, err := AutoProxyFunc(reqExt); err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("expected AutoProxyFunc to fall back to OS system proxy, got %v err=%v", got, err)
+	}
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+	if got, err := AutoProxyFunc(reqExt); err != nil || got == nil || got.String() != "http://127.0.0.1:9999" {
+		t.Fatalf("expected HTTPS_PROXY env to take precedence over OS system proxy, got %v err=%v", got, err)
+	}
+
+	// NO_PROXY must bypass both env proxy and OS system proxy (including bare domain suffix & IPv6 CIDR).
+	t.Setenv("NO_PROXY", "freellm.net,fe80::/10")
+	if got, err := AutoProxyFunc(reqExt); err != nil || got != nil {
+		t.Fatalf("expected NO_PROXY=freellm.net to bypass both env and OS system proxy, got %v err=%v", got, err)
+	}
+	reqIPv6LL, _ := http.NewRequest("GET", "http://[fe80::1]/status", nil)
+	if got, err := AutoProxyFunc(reqIPv6LL); err != nil || got != nil {
+		t.Fatalf("expected NO_PROXY IPv6 CIDR fe80::/10 to bypass proxy, got %v err=%v", got, err)
 	}
 }
