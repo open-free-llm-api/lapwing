@@ -118,13 +118,13 @@ All prebuilt desktop packages and headless CLI binaries are published automatica
 
 | Platform | Desktop App (Window + System Tray) | Headless CLI Server |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon & Intel Universal) | [`Lapwing-macOS.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/Lapwing-macOS.zip) | [`lapwing-darwin-arm64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-darwin-arm64) (M1–M4)<br>[`lapwing-darwin-amd64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-darwin-amd64) (Intel) |
-| **Windows** (`x86_64`) | [`Lapwing-windows-amd64.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/Lapwing-windows-amd64.zip) | [`lapwing-windows-amd64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-windows-amd64.exe) |
-| **Linux** (`x86_64`) | [`Lapwing-linux-amd64.tar.gz`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/Lapwing-linux-amd64.tar.gz) | [`lapwing-linux-amd64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-linux-amd64) |
+| **macOS** (Apple Silicon & Intel Universal) | [`lapwing-desktop-macos.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-macos.zip) | [`lapwing-cli-macos-arm64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-macos-arm64) (M1–M4)<br>[`lapwing-cli-macos-intel`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-macos-intel) (Intel) |
+| **Windows** (`x86_64`) | [`lapwing-desktop-windows-x64.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-windows-x64.zip) | [`lapwing-cli-windows-x64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-windows-x64.exe) |
+| **Linux** (`x86_64`) | [`lapwing-desktop-linux-x64.tar.gz`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.tar.gz) | [`lapwing-cli-linux-x64`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64) |
 
 #### macOS
 
-1. Download [`Lapwing-macOS.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/Lapwing-macOS.zip) (Universal binary supporting both Apple Silicon and Intel Macs).
+1. Download [`lapwing-desktop-macos.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-macos.zip) (Universal binary supporting both Apple Silicon and Intel Macs).
 2. Unzip and move `Lapwing.app` into `/Applications`.
 3. **Remove the macOS Gatekeeper quarantine flag before first launch** (required because open-source builds are ad-hoc signed and not yet Apple-notarized):
 
@@ -135,7 +135,7 @@ xattr -dr com.apple.quarantine /Applications/Lapwing.app
 > **Headless CLI on macOS**:
 > ```bash
 > # Apple Silicon (replace arm64 with amd64 on Intel Macs)
-> curl -fSL -o lapwing https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-darwin-arm64
+> curl -fSL -o lapwing https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-macos-arm64
 > chmod +x lapwing
 > xattr -d com.apple.quarantine ./lapwing 2>/dev/null || true
 > ./lapwing
@@ -143,26 +143,26 @@ xattr -dr com.apple.quarantine /Applications/Lapwing.app
 
 #### Windows
 
-1. Download [`Lapwing-windows-amd64.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/Lapwing-windows-amd64.zip).
+1. Download [`lapwing-desktop-windows-x64.zip`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-windows-x64.zip).
 2. Extract the archive and double-click `Lapwing.exe`.
 3. If Windows SmartScreen warns about an unrecognized app, click **More info** → **Run anyway**.
 
-> **Headless CLI on Windows**: Download [`lapwing-windows-amd64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-windows-amd64.exe) and run `.\lapwing-windows-amd64.exe` in PowerShell or Terminal.
+> **Headless CLI on Windows**: Download [`lapwing-cli-windows-x64.exe`](https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-windows-x64.exe) and run `.\lapwing-cli-windows-x64.exe` in PowerShell or Terminal.
 
 #### Linux
 
 **Desktop App** (installs `/usr/local/bin/lapwing`, app icon, `.desktop` entry, and `lapwing://` URL handler):
 
 ```bash
-curl -fSL -o Lapwing-linux-amd64.tar.gz https://github.com/open-free-llm-api/lapwing/releases/latest/download/Lapwing-linux-amd64.tar.gz
-mkdir -p lapwing-linux && tar -xzf Lapwing-linux-amd64.tar.gz -C lapwing-linux
+curl -fSL -o lapwing-desktop-linux-x64.tar.gz https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-desktop-linux-x64.tar.gz
+mkdir -p lapwing-linux && tar -xzf lapwing-desktop-linux-x64.tar.gz -C lapwing-linux
 cd lapwing-linux && ./install.sh
 ```
 
 **Headless CLI** (for servers, SSH, or containers):
 
 ```bash
-curl -fSL -o lapwing https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-linux-amd64
+curl -fSL -o lapwing https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64
 chmod +x lapwing
 ./lapwing
 ```
@@ -287,8 +287,8 @@ xattr -dr com.apple.quarantine /Applications/Lapwing.app
 If you haven't moved it out of Downloads yet, run `xattr -dr com.apple.quarantine ~/Downloads/Lapwing.app` instead. For the headless CLI binary, run:
 
 ```bash
-chmod +x ./lapwing-darwin-arm64
-xattr -d com.apple.quarantine ./lapwing-darwin-arm64
+chmod +x ./lapwing-cli-macos-arm64
+xattr -d com.apple.quarantine ./lapwing-cli-macos-arm64
 ```
 
 You can always verify the downloaded file against `checksums.sha256` on the [Releases](https://github.com/open-free-llm-api/lapwing/releases/latest) page or build directly from source with `make desktop`.
@@ -299,7 +299,7 @@ You can always verify the downloaded file against `checksums.sha256` on the [Rel
 <summary><strong>Windows shows a SmartScreen warning, or Linux says "Permission denied"</strong></summary>
 
 - **Windows**: Because the open-source executable does not carry a commercial EV code-signing certificate yet, Microsoft Defender SmartScreen may show a warning on first run. Click **More info** → **Run anyway**, or verify the binary hash against `checksums.sha256`.
-- **Linux**: Downloaded binaries need execute permission (`chmod +x ./lapwing-linux-amd64`). For the desktop archive (`Lapwing-linux-amd64.tar.gz`), extract it and run `./install.sh` to install the binary, icon, desktop entry, and `lapwing://` protocol handler.
+- **Linux**: Downloaded binaries need execute permission (`chmod +x ./lapwing-cli-linux-x64`). For the desktop archive (`lapwing-desktop-linux-x64.tar.gz`), extract it and run `./install.sh` to install the binary, icon, desktop entry, and `lapwing://` protocol handler.
 
 </details>
 

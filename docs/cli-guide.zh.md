@@ -10,7 +10,7 @@ Lapwing 无头 CLI 服务端（`lapwing`）内嵌了与原生桌面端（`lapwin
 
 ```bash
 # Linux (x86_64) — 下载并启动
-curl -fSL -o lapwing https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-linux-amd64
+curl -fSL -o lapwing https://github.com/open-free-llm-api/lapwing/releases/latest/download/lapwing-cli-linux-x64
 chmod +x lapwing
 ./lapwing
 ```

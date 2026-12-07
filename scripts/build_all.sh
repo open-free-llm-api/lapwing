@@ -34,22 +34,22 @@ rm -rf dist/release/*
 # macOS archive (preserve symlinks and permissions)
 if [ -d "dist/Lapwing.app" ]; then
   if command -v ditto >/dev/null 2>&1; then
-    ditto -c -k --sequesterRsrc --keepParent "dist/Lapwing.app" "dist/release/Lapwing-macOS.zip"
+    ditto -c -k --sequesterRsrc --keepParent "dist/Lapwing.app" "dist/release/lapwing-desktop-macos.zip"
   else
-    tar -czf "dist/release/Lapwing-macOS.tar.gz" -C dist "Lapwing.app"
+    tar -czf "dist/release/lapwing-desktop-macos.tar.gz" -C dist "Lapwing.app"
   fi
 fi
 
 if [ -d "dist/windows" ]; then
   if command -v zip >/dev/null 2>&1; then
-    (cd dist/windows && zip -r "../../dist/release/Lapwing-windows-amd64.zip" .)
+    (cd dist/windows && zip -r "../../dist/release/lapwing-desktop-windows-x64.zip" .)
   else
-    tar -czf "dist/release/Lapwing-windows-amd64.tar.gz" -C dist/windows .
+    tar -czf "dist/release/lapwing-desktop-windows-x64.tar.gz" -C dist/windows .
   fi
 fi
 
 if [ -d "dist/linux" ]; then
-  tar -czf "dist/release/Lapwing-linux-amd64.tar.gz" -C dist/linux .
+  tar -czf "dist/release/lapwing-desktop-linux-x64.tar.gz" -C dist/linux .
 fi
 
 if command -v shasum >/dev/null 2>&1; then

@@ -70,27 +70,27 @@ jobs:
         run: |
           source ./scripts/version.sh
           LDFLAGS="${LAPWING_LDFLAGS}"
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-darwin-arm64 ./cmd/server
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-darwin-amd64 ./cmd/server
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-linux-amd64 ./cmd/server
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-windows-amd64.exe ./cmd/server
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-macos-arm64 ./cmd/server
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-macos-intel ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-linux-x64 ./cmd/server
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/release/lapwing-cli-windows-x64.exe ./cmd/server
 
       - name: Re-calculate SHA256 Checksums
         run: |
           cd dist/release
-          shasum -a 256 Lapwing-* lapwing-* > checksums.sha256
+          shasum -a 256 lapwing-* > checksums.sha256
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/release/Lapwing-macOS.zip
-            dist/release/Lapwing-windows-amd64.zip
-            dist/release/Lapwing-linux-amd64.tar.gz
-            dist/release/lapwing-darwin-arm64
-            dist/release/lapwing-darwin-amd64
-            dist/release/lapwing-linux-amd64
-            dist/release/lapwing-windows-amd64.exe
+            dist/release/lapwing-desktop-macos.zip
+            dist/release/lapwing-desktop-windows-x64.zip
+            dist/release/lapwing-desktop-linux-x64.tar.gz
+            dist/release/lapwing-cli-macos-arm64
+            dist/release/lapwing-cli-macos-intel
+            dist/release/lapwing-cli-linux-x64
+            dist/release/lapwing-cli-windows-x64.exe
             dist/release/checksums.sha256
           draft: false
           prerelease: ${{ steps.get_version.outputs.prerelease }}

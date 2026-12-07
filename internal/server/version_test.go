@@ -66,18 +66,18 @@ func TestVersionChannel(t *testing.T) {
 
 func TestSelectPlatformDownloadURL(t *testing.T) {
 	assets := []githubReleaseAsset{
-		{Name: "Lapwing-macOS.zip", BrowserDownloadURL: "https://example.com/Lapwing-macOS.zip"},
-		{Name: "Lapwing-windows-amd64.zip", BrowserDownloadURL: "https://example.com/Lapwing-windows-amd64.zip"},
-		{Name: "Lapwing-linux-amd64.tar.gz", BrowserDownloadURL: "https://example.com/Lapwing-linux-amd64.tar.gz"},
+		{Name: "lapwing-desktop-macos.zip", BrowserDownloadURL: "https://example.com/lapwing-desktop-macos.zip"},
+		{Name: "lapwing-desktop-windows-x64.zip", BrowserDownloadURL: "https://example.com/lapwing-desktop-windows-x64.zip"},
+		{Name: "lapwing-desktop-linux-x64.tar.gz", BrowserDownloadURL: "https://example.com/lapwing-desktop-linux-x64.tar.gz"},
 	}
 
-	if got := selectPlatformDownloadURL(assets, "darwin", "arm64", "https://fallback"); got != "https://example.com/Lapwing-macOS.zip" {
+	if got := selectPlatformDownloadURL(assets, "darwin", "arm64", "https://fallback"); got != "https://example.com/lapwing-desktop-macos.zip" {
 		t.Errorf("darwin asset mismatch: got %q", got)
 	}
-	if got := selectPlatformDownloadURL(assets, "windows", "amd64", "https://fallback"); got != "https://example.com/Lapwing-windows-amd64.zip" {
+	if got := selectPlatformDownloadURL(assets, "windows", "amd64", "https://fallback"); got != "https://example.com/lapwing-desktop-windows-x64.zip" {
 		t.Errorf("windows asset mismatch: got %q", got)
 	}
-	if got := selectPlatformDownloadURL(assets, "linux", "amd64", "https://fallback"); got != "https://example.com/Lapwing-linux-amd64.tar.gz" {
+	if got := selectPlatformDownloadURL(assets, "linux", "amd64", "https://fallback"); got != "https://example.com/lapwing-desktop-linux-x64.tar.gz" {
 		t.Errorf("linux asset mismatch: got %q", got)
 	}
 	if got := selectPlatformDownloadURL(nil, "darwin", "arm64", "https://fallback"); got != "https://fallback" {
@@ -100,9 +100,9 @@ func TestCheckForUpdatesGitHubAndCaching(t *testing.T) {
 			"body":         "## Highlights\n- Named routes\n- Vault quota",
 			"published_at": "2026-12-05T08:00:00Z",
 			"assets": []map[string]string{
-				{"name": "Lapwing-macOS.zip", "browser_download_url": "https://example.com/Lapwing-macOS.zip"},
-				{"name": "Lapwing-windows-amd64.zip", "browser_download_url": "https://example.com/Lapwing-windows-amd64.zip"},
-				{"name": "Lapwing-linux-amd64.tar.gz", "browser_download_url": "https://example.com/Lapwing-linux-amd64.tar.gz"},
+				{"name": "lapwing-desktop-macos.zip", "browser_download_url": "https://example.com/lapwing-desktop-macos.zip"},
+				{"name": "lapwing-desktop-windows-x64.zip", "browser_download_url": "https://example.com/lapwing-desktop-windows-x64.zip"},
+				{"name": "lapwing-desktop-linux-x64.tar.gz", "browser_download_url": "https://example.com/lapwing-desktop-linux-x64.tar.gz"},
 			},
 		})
 	}))
