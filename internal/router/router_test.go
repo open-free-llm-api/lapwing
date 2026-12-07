@@ -520,4 +520,44 @@ func TestAutoPoolStrictlyExcludesUntestedModels(t *testing.T) {
 	if rem := r.getFallbackCandidates(cfgMixed, map[string]bool{"p2": true}, true); len(rem) != 0 {
 		t.Fatalf("expected verified-only cross-provider fallback to exclude untested p1, got %+v", rem)
 	}
+
+	// 4. Shared model across p1 (untested) and p2 (verified) must NOT leak untested p1 into auto candidates,
+	// and non-chat image/computer-use models must stay excluded even if marked Available=true.
+	cfgShared := &config.Config{
+		DefaultModel:    "auto",
+		AutoFallback:    config.BoolPtr(true),
+		ActiveProviders: []string{"p1", "p2"},
+		Providers: []config.ProviderConfig{
+			{
+				Name:   "p1",
+				Type:   "openai_chat",
+				APIKey: "sk-1",
+				Models: []string{"shared-chat", "Qwen/Qwen-Image", "gemini-2.5-computer-use-preview"},
+				ModelStatus: map[string]config.ModelHealth{
+					"Qwen/Qwen-Image":                 {Available: true},
+					"gemini-2.5-computer-use-preview": {Available: true},
+				},
+			},
+			{
+				Name:   "p2",
+				Type:   "openai_chat",
+				APIKey: "sk-2",
+				Models: []string{"shared-chat"},
+				ModelStatus: map[string]config.ModelHealth{
+					"shared-chat": {Available: true, LatencyMs: 80},
+				},
+			},
+		},
+	}
+	if provs, mdls := CountVerifiedAutoPool(cfgShared); provs != 1 || mdls != 1 {
+		t.Fatalf("expected only p2/shared-chat in verified auto pool (excluding image/computer-use/untested), got (%d, %d)", provs, mdls)
+	}
+	r.UpdateConfig(cfgShared)
+	sharedCands, sharedModel, err := r.ResolveRouteWithAffinityKey("auto", false, "sess-shared")
+	if err != nil {
+		t.Fatalf("auto routing for shared model failed: %v", err)
+	}
+	if sharedModel != "shared-chat" || len(sharedCands) != 1 || sharedCands[0].Name != "p2" {
+		t.Fatalf("expected auto candidates=[p2] only (must not leak untested p1), got cands=%+v model=%q", sharedCands, sharedModel)
+	}
 }

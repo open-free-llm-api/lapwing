@@ -355,7 +355,7 @@ func isChatCapableModelName(name string) bool {
 	if nl == "" {
 		return false
 	}
-	for _, nonChat := range []string{"embedding", "transcribe", "-tts", "tts-preview", "imagen", "lyria", "robotics", "banana"} {
+	for _, nonChat := range []string{"embedding", "transcribe", "-tts", "tts-preview", "image", "imagen", "lyria", "robotics", "banana", "computer-use"} {
 		if strings.Contains(nl, nonChat) {
 			return false
 		}

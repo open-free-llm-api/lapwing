@@ -443,6 +443,7 @@
     "filter_special": "🎙️🎨 多模态/专用",
     "models_toggle_hint": "仅测活通过的对话模型会自动进入 auto 智能池；点击「批量检测可用性」或单模型 ▶ 测通即可入池。",
     "badge_auto_pool_verified": "已入 auto 池 {{verified}}/{{total}}",
+    "badge_auto_pool_provider_disabled": "渠道已停用 · 暂未入 auto 池 (已测通 {{verified}}/{{total}})",
     "badge_auto_pool_unverified": "暂未入 auto 池 (0/{{total}}) · 需先测活",
     "tip_refetch_models": "重新从上游同步获取最新模型",
     "btn_refetch_models": "重新拉取模型",

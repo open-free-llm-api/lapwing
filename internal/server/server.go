@@ -2743,7 +2743,7 @@ func providerHasNoAvailableModels(p config.ProviderConfig) bool {
 	return testedAll == len(p.Models)
 }
 
-func (s *Server) recordProviderModelProbe(providerName, modelName string, available bool, latencyMs int64, errMsg string) (int64, bool) {
+func (s *Server) recordProviderModelProbe(providerName, modelName string, available bool, latencyMs int64, errMsg string, allowAutoDisable bool) (int64, bool) {
 	if s == nil || strings.TrimSpace(providerName) == "" || strings.TrimSpace(modelName) == "" {
 		return 0, false
 	}
@@ -2775,7 +2775,7 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 	}
 
 	providerDisabled := false
-	if !available && providerHasNoAvailableModels(nextCfg.Providers[targetIdx]) {
+	if allowAutoDisable && !available && providerHasNoAvailableModels(nextCfg.Providers[targetIdx]) {
 		providerDisabled = nextCfg.DeactivateProvider(nextCfg.Providers[targetIdx].Name)
 	}
 
@@ -2802,6 +2802,45 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 	}
 
 	return nowUnix, providerDisabled
+}
+
+func (s *Server) disableProviderIfNoAvailableModels(providerName string) bool {
+	if s == nil || strings.TrimSpace(providerName) == "" {
+		return false
+	}
+	s.configWriteMu.Lock()
+	nextCfg := s.GetConfig()
+	targetIdx := -1
+	for i := range nextCfg.Providers {
+		if strings.EqualFold(nextCfg.Providers[i].Name, providerName) {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 || !providerHasNoAvailableModels(nextCfg.Providers[targetIdx]) {
+		s.configWriteMu.Unlock()
+		return false
+	}
+	if !nextCfg.DeactivateProvider(nextCfg.Providers[targetIdx].Name) {
+		s.configWriteMu.Unlock()
+		return false
+	}
+	if s.metrics != nil && s.metrics.DB() != nil {
+		if err := config.SaveSecretsAndProvidersToDB(s.metrics.DB(), nextCfg.DBPath, nextCfg, false); err != nil {
+			log.Printf("[Server] failed to persist auto-disabled provider %s: %v", providerName, err)
+		}
+	}
+	s.mu.Lock()
+	s.cfg = nextCfg.Clone()
+	if s.router != nil {
+		s.router.UpdateConfig(s.cfg)
+	}
+	cfgSnapshot := s.cfg.Clone()
+	s.mu.Unlock()
+	s.configWriteMu.Unlock()
+
+	s.syncConfiguredAgents(cfgSnapshot)
+	return true
 }
 
 func (s *Server) handleAPIProviderTest(w http.ResponseWriter, r *http.Request) {
@@ -2858,21 +2897,20 @@ func (s *Server) handleAPIProviderTest(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			status = "healthy"
 			errMsg = ""
-			updatedAt, _ = s.recordProviderModelProbe(provName, testModel, true, dur.Milliseconds(), "")
+			updatedAt, _ = s.recordProviderModelProbe(provName, testModel, true, dur.Milliseconds(), "", false)
 			break
 		}
 		redacted := redactProviderSecrets(err, targetProv)
 		status = "error"
 		errMsg = redacted.Error()
-		var disabled bool
-		updatedAt, disabled = s.recordProviderModelProbe(provName, testModel, false, dur.Milliseconds(), errMsg)
-		if disabled {
-			providerDisabled = true
-		}
+		updatedAt, _ = s.recordProviderModelProbe(provName, testModel, false, dur.Milliseconds(), errMsg, false)
 		// Only continue to the next candidate on model-level 404/410; stop immediately on auth/network/rate-limit errors.
 		if !isModelNotFoundProbeError(redacted) || idx == len(candidates)-1 {
 			break
 		}
+	}
+	if status != "healthy" {
+		providerDisabled = s.disableProviderIfNoAvailableModels(provName)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"provider":          provName,
@@ -2986,8 +3024,9 @@ func (s *Server) handleAPIModelTest(w http.ResponseWriter, r *http.Request) {
 		BaseURL         string  `json:"base_url"`
 		APIKey          string  `json:"api_key"`
 		CredentialsJSON string  `json:"credentials_json"`
-		Model           string  `json:"model"`
-		Persist         bool    `json:"persist"`
+		Model            string  `json:"model"`
+		Persist          bool    `json:"persist"`
+		DeferAutoDisable bool    `json:"defer_auto_disable"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
@@ -3113,7 +3152,7 @@ func (s *Server) handleAPIModelTest(w http.ResponseWriter, r *http.Request) {
 	var updatedAt int64
 	providerDisabled := false
 	if req.Persist && strings.TrimSpace(req.Provider) != "" {
-		updatedAt, providerDisabled = s.recordProviderModelProbe(req.Provider, testModel, status == "healthy", dur.Milliseconds(), errMsg)
+		updatedAt, providerDisabled = s.recordProviderModelProbe(req.Provider, testModel, status == "healthy", dur.Milliseconds(), errMsg, !req.DeferAutoDisable)
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -3151,8 +3190,14 @@ func (s *Server) handleAPIProviderModelsStatus(w http.ResponseWriter, r *http.Re
 			targetIdx = i
 			if len(req.Models) > 0 {
 				nextCfg.Providers[i].Models = req.Models
-			}
-			if req.ModelStatus != nil {
+				if req.ModelStatus != nil {
+					replaced := make(map[string]config.ModelHealth, len(req.ModelStatus))
+					for m, st := range req.ModelStatus {
+						replaced[m] = st
+					}
+					nextCfg.Providers[i].ModelStatus = replaced
+				}
+			} else if req.ModelStatus != nil {
 				if nextCfg.Providers[i].ModelStatus == nil {
 					nextCfg.Providers[i].ModelStatus = make(map[string]config.ModelHealth)
 				}

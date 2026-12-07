@@ -606,4 +606,72 @@ func TestProviderAutoDisabledWhenZeroAvailableModelsAfterProbeOrStatusSave(t *te
 	if len(s.GetConfig().ActiveProviders) != 0 {
 		t.Fatalf("expected empty ActiveProviders after backup disabled, got %v", s.GetConfig().ActiveProviders)
 	}
+
+	// 4. Saving models-status with an omitted model clears its stale available=false entry so toggling a model back on persists.
+	wReenable := httptest.NewRecorder()
+	s.handleAPIProviderModelsStatus(wReenable, httptest.NewRequest("POST", "/api/providers/models/status", strings.NewReader(`{"provider":"backup","models":["good-model"],"model_status":{}}`)))
+	if wReenable.Code != http.StatusOK {
+		t.Fatalf("expected models-status clear to succeed, got %d: %s", wReenable.Code, wReenable.Body.String())
+	}
+	if _, stillFailed := s.GetConfig().Providers[1].ModelStatus["good-model"]; stillFailed {
+		t.Fatalf("expected omitted model to be cleared from ModelStatus, got %+v", s.GetConfig().Providers[1].ModelStatus)
+	}
+}
+
+func TestDeferAutoDisablePreventsPrematureMidBatchDeactivation(t *testing.T) {
+	cfg := &config.Config{
+		ActiveProviders: []string{"batch-prov"},
+		Providers: []config.ProviderConfig{
+			{
+				Name:    "batch-prov",
+				Type:    "openai_chat",
+				BaseURL: "https://batch.example/v1",
+				APIKey:  "sk-batch",
+				Models:  []string{"bad-1", "good-2"},
+				// Both models previously failed in an earlier probe.
+				ModelStatus: map[string]config.ModelHealth{
+					"bad-1":  {Available: false, Error: "old 403"},
+					"good-2": {Available: false, Error: "old 403"},
+				},
+			},
+		},
+	}
+
+	client := &http.Client{Transport: responseTransport(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "bad-1") {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"error":"model not found"}`)),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`)),
+		}, nil
+	})}
+	registry := adapter.NewRegistry()
+	s := NewServer(cfg, router.NewRouter(cfg, client, nil, registry), nil, client, registry, "")
+
+	// Mid-batch probe with defer_auto_disable=true must NOT disable batch-prov when bad-1 fails before good-2 is probed.
+	w1 := httptest.NewRecorder()
+	s.handleAPIModelTest(w1, httptest.NewRequest("POST", "/api/models/test", strings.NewReader(`{"provider":"batch-prov","type":"openai_chat","model":"bad-1","persist":true,"defer_auto_disable":true}`)))
+	if w1.Code != http.StatusOK || !strings.Contains(w1.Body.String(), `"provider_disabled":false`) {
+		t.Fatalf("expected defer_auto_disable to keep batch-prov active mid-batch, got %d: %s", w1.Code, w1.Body.String())
+	}
+	if len(s.GetConfig().ActiveProviders) != 1 || s.GetConfig().ActiveProviders[0] != "batch-prov" {
+		t.Fatalf("expected batch-prov still active mid-batch, got %v", s.GetConfig().ActiveProviders)
+	}
+
+	// Next model in batch passes -> provider remains active with good-2 verified.
+	w2 := httptest.NewRecorder()
+	s.handleAPIModelTest(w2, httptest.NewRequest("POST", "/api/models/test", strings.NewReader(`{"provider":"batch-prov","type":"openai_chat","model":"good-2","persist":true,"defer_auto_disable":true}`)))
+	if w2.Code != http.StatusOK || !strings.Contains(w2.Body.String(), `"status":"healthy"`) {
+		t.Fatalf("expected good-2 healthy, got %d: %s", w2.Code, w2.Body.String())
+	}
+	if len(s.GetConfig().ActiveProviders) != 1 || !s.GetConfig().Providers[0].ModelStatus["good-2"].Available {
+		t.Fatalf("expected batch-prov active with good-2 verified, got active=%v status=%+v", s.GetConfig().ActiveProviders, s.GetConfig().Providers[0].ModelStatus)
+	}
 }

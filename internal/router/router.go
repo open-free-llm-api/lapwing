@@ -438,8 +438,9 @@ func (r *Router) selectAutoPoolCandidates(cfg *config.Config, activeNames []stri
 			ordered = append(ordered, pc.Provider)
 		}
 	}
+	normPrimary := adapter.NormalizeModel(primaryModel)
 	for _, c := range cands {
-		if !seen[c.Name] {
+		if !seen[c.Name] && isModelVerifiedAvailableOnProvider(c, primaryModel, normPrimary) {
 			seen[c.Name] = true
 			ordered = append(ordered, c)
 		}

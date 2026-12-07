@@ -443,6 +443,7 @@
     "filter_special": "🎙️🎨 Multimodal / Special",
     "models_toggle_hint": "Only verified chat models enter the auto pool — click “Batch Probe” or ▶ on any model to verify and admit it.",
     "badge_auto_pool_verified": "In auto pool: {{verified}}/{{total}}",
+    "badge_auto_pool_provider_disabled": "Provider disabled · Not in auto pool ({{verified}}/{{total}} verified)",
     "badge_auto_pool_unverified": "Not in auto pool yet (0/{{total}}) · Probe to admit",
     "tip_refetch_models": "Re-fetch latest models from upstream",
     "btn_refetch_models": "Re-fetch Models",

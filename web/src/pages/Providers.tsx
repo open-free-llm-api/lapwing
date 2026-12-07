@@ -592,6 +592,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   const [cardSearchKeyword, setCardSearchKeyword] = useState('')
   const [cardBatchTesting, setCardBatchTesting] = useState(false)
   const cardFetchSequence = useRef(0)
+  const cardFetchedExtraModelsRef = useRef<{ provider: string; models: string[] }>({ provider: '', models: [] })
   const [cardFetching, setCardFetching] = useState(false)
   const [cardSaving, setCardSaving] = useState(false)
   const [cardBatchProgress, setCardBatchProgress] = useState<{
@@ -646,6 +647,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     cancelCardBatchProbe()
     setCardStatusFilter('available')
     cardFetchSequence.current++
+    cardFetchedExtraModelsRef.current = { provider: '', models: [] }
     setCardFetching(false)
   }, [selectedId, cancelCardBatchProbe])
 
@@ -657,6 +659,11 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     }
     const prov = rawConfig?.providers?.find((item) => item.name === selectedId)
     if (prov && prov.models) {
+      const extraModels =
+        cardFetchedExtraModelsRef.current.provider === prov.name
+          ? cardFetchedExtraModelsRef.current.models
+          : []
+      const mergedList = Array.from(new Set([...prov.models, ...extraModels]))
       const next: Record<
         string,
         {
@@ -666,7 +673,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           enabled: boolean
         }
       > = {}
-      prov.models.forEach((m) => {
+      mergedList.forEach((m) => {
         const saved = prov.model_status?.[m]
         next[m] = {
           status: saved
@@ -926,9 +933,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     })
 
     let completedCount = 0
+    let testedCount = 0
     let availableCount = 0
     let unavailableCount = 0
-    let disabledByServer = false
     const batchUpdates: Record<string, { available: boolean; latencyMs?: number; error?: string; updatedAt?: number }> = {}
 
     const isVertex = isVertexProviderType(prov.type)
@@ -945,7 +952,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         }
       }
       const m = chatModels[i]
-      let isHealthy = false
+      let probeOutcome: 'healthy' | 'error' | 'skipped' = 'error'
       try {
         const res = await api.testModel(
           {
@@ -959,6 +966,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             credentials_json: prov.credentials_json,
             model: m,
             persist: true,
+            defer_auto_disable: true,
           },
           { signal: controller.signal }
         )
@@ -970,14 +978,11 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             updatedAt: res.updated_at,
           }
         }
-        if (res.provider_disabled) {
-          disabledByServer = true
-        }
         if (runId !== cardBatchRunRef.current || controller.signal.aborted) {
           applyLocalModelProbeStatuses(prov.name, batchUpdates)
           return
         }
-        isHealthy = res.status === 'healthy' || res.status === 'skipped'
+        probeOutcome = res.status
         setCardModelStatus((prev) => ({
           ...prev,
           [m]: {
@@ -992,7 +997,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           applyLocalModelProbeStatuses(prov.name, batchUpdates)
           return
         }
-        isHealthy = false
+        probeOutcome = 'error'
         setCardModelStatus((prev) => ({
           ...prev,
           [m]: {
@@ -1007,9 +1012,11 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         return
       }
       completedCount++
-      if (isHealthy) {
+      if (probeOutcome === 'healthy') {
+        testedCount++
         availableCount++
-      } else {
+      } else if (probeOutcome === 'error') {
+        testedCount++
         unavailableCount++
       }
       setCardBatchProgress({
@@ -1032,26 +1039,21 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         prev[prov.name]?.ok === false ? { ...prev, [prov.name]: { busy: false, message: '' } } : prev
       )
       clearRowTestResult(prov.name)
-    } else if (chatModels.length > 0) {
-      if (disabledByServer) {
-        applyLocalProviderDisabled(prov.name)
-        autoDisabled = true
-      } else {
-        autoDisabled = await disableProviderOnServer(prov.name)
-      }
+    } else if (testedCount > 0) {
+      autoDisabled = await disableProviderOnServer(prov.name)
     }
     if (autoDisabled) {
       showToast(
         t('providers.toast_batch_done_disabled', {
           name: prov.name,
-          total: chatModels.length,
+          total: testedCount,
         }),
         'error'
       )
     } else {
       showToast(
         t('providers.toast_batch_done', {
-          total: chatModels.length,
+          total: testedCount,
           avail: availableCount,
           unavail: unavailableCount,
         }),
@@ -1075,6 +1077,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       if (sequence !== cardFetchSequence.current || selectedIdRef.current !== prov.name) return
       if (res && res.models && res.models.length > 0) {
         const mergedModels = Array.from(new Set([...prov.models, ...res.models]))
+        cardFetchedExtraModelsRef.current = { provider: prov.name, models: mergedModels }
         setCardModelStatus((prev) => {
           const next = { ...prev }
           mergedModels.forEach((m) => {
@@ -1135,6 +1138,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         models: modelsToSave,
         model_status: statusMap,
       })
+      cardFetchedExtraModelsRef.current = { provider: '', models: [] }
       clearRowTestResult(prov.name)
       await loadConfigData()
       showToast(
@@ -1500,11 +1504,11 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         if (runId !== modalBatchRunRef.current || controller.signal.aborted) return
       }
       const item = chatPills[i]
-      let isHealthy = false
+      let probeOutcome: 'healthy' | 'error' | 'skipped' = 'error'
       try {
         const res = await api.testModel(buildModalTestParams(item.name), { signal: controller.signal })
         if (runId !== modalBatchRunRef.current || controller.signal.aborted) return
-        isHealthy = res.status === 'healthy' || res.status === 'skipped'
+        probeOutcome = res.status
         setModelPills((prev) =>
           prev.map((p) =>
             p.name === item.name
@@ -1519,7 +1523,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         )
       } catch (err: any) {
         if (runId !== modalBatchRunRef.current || controller.signal.aborted || err?.name === 'AbortError') return
-        isHealthy = false
+        probeOutcome = 'error'
         setModelPills((prev) =>
           prev.map((p) =>
             p.name === item.name ? { ...p, status: 'error', error: err.message || String(err) } : p
@@ -1528,9 +1532,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       }
       if (runId !== modalBatchRunRef.current || controller.signal.aborted) return
       completedCount++
-      if (isHealthy) {
+      if (probeOutcome === 'healthy') {
         availableCount++
-      } else {
+      } else if (probeOutcome === 'error') {
         unavailableCount++
       }
       setModalBatchProgress({
@@ -2380,7 +2384,8 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
 
         const mergedEditStatus = buildMergedModelStatus(targetExisting?.model_status)
         const finalEditModels = modelList.length > 0 ? modelList : (targetExisting?.models || [])
-        const zeroAvailAfterEdit = hasZeroAvailableModelsAfterTest(finalEditModels, mergedEditStatus)
+        const ranModalProbes = modelPills.some((p) => p.status === 'success' || p.status === 'error')
+        const zeroAvailAfterEdit = ranModalProbes && hasZeroAvailableModelsAfterTest(finalEditModels, mergedEditStatus)
 
         const updatedProviders = (current.providers || []).map((p) => {
           if (p.name === formName.trim()) {
@@ -2422,11 +2427,17 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         }
 
         await api.saveConfig(newConfig)
+        cardFetchedExtraModelsRef.current = { provider: '', models: [] }
         clearRowTestResult(formName.trim())
         await loadConfigData()
         setNewModelInput('')
         setIsAddModalOpen(false)
-        showToast(t('providers.toast_update_success', { name: formName.trim() }), 'success')
+        showToast(
+          zeroAvailAfterEdit
+            ? t('providers.toast_save_status_disabled', { name: formName.trim() })
+            : t('providers.toast_update_success', { name: formName.trim() }),
+          zeroAvailAfterEdit ? 'info' : 'success'
+        )
       } else {
         const isLocalAddEndpoint = !isVertex && !isAiStudioForm && isLocalNoAuthEndpoint(formBaseURL.trim())
         if (!isCredsMode && !isLocalAddEndpoint && !formApiKey.trim()) {
@@ -2479,7 +2490,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         setSelectedId(newProvider.name)
         setNewModelInput('')
         setIsAddModalOpen(false)
-        showToast(t('providers.toast_add_success', { name: newProvider.name }), 'success')
+        showToast(
+          zeroAvailOnAdd
+            ? t('providers.toast_save_status_disabled', { name: newProvider.name })
+            : t('providers.toast_add_success', { name: newProvider.name }),
+          zeroAvailOnAdd ? 'info' : 'success'
+        )
       }
       setFormName('')
       setFormAuthType('api_key')
@@ -3503,10 +3519,15 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                           />
                           <span>
                             {verifiedChatCount > 0
-                              ? t('providers.badge_auto_pool_verified', {
-                                  verified: verifiedChatCount,
-                                  total: totalChatCount,
-                                })
+                              ? selectedProvider.enabled
+                                ? t('providers.badge_auto_pool_verified', {
+                                    verified: verifiedChatCount,
+                                    total: totalChatCount,
+                                  })
+                                : t('providers.badge_auto_pool_provider_disabled', {
+                                    verified: verifiedChatCount,
+                                    total: totalChatCount,
+                                  })
                               : t('providers.badge_auto_pool_unverified', { total: totalChatCount })}
                           </span>
                         </span>

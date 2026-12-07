@@ -723,6 +723,7 @@ export const api = {
       credentials_json?: string
       model: string
       persist?: boolean
+      defer_auto_disable?: boolean
     },
     options?: { signal?: AbortSignal }
   ) =>
