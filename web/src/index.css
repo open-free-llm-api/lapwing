@@ -176,23 +176,6 @@ svg {
   background: var(--color-slate-400);
 }
 
-/* Scrollable panels that must advertise their scrollability (e.g. release
-   notes): a wider bar on a visible track, never an auto-hiding overlay. */
-.notes-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-slate-300) var(--color-slate-100);
-}
-.notes-scroll::-webkit-scrollbar {
-  width: 8px;
-}
-.notes-scroll::-webkit-scrollbar-track {
-  background: var(--color-slate-100);
-  border-radius: 9999px;
-}
-.notes-scroll::-webkit-scrollbar-thumb {
-  background: var(--color-slate-300);
-  border-radius: 9999px;
-}
 
 @keyframes gw-animate-in {
   from {

@@ -42,7 +42,6 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { CustomSelect } from '../components/CustomSelect'
 import { TelemetrySettingsCard } from '../components/TelemetrySettingsCard'
 import { CloudLoginFallback } from '../components/CloudLoginFallback'
-import { MarkdownNotes } from '../components/MarkdownNotes'
 import { copyToClipboard } from '../utils/clipboard'
 import { formatProviderLabel } from '../utils/providerDisplay'
 
@@ -139,7 +138,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [copiedAbout, setCopiedAbout] = useState(false)
   const [localUpdateInfo, setLocalUpdateInfo] = useState<UpdateCheckResult | null>(updateInfo || null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [showRecentUpdates, setShowRecentUpdates] = useState(false)
   const [starBannerDismissed, setStarBannerDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('lapwing_about_star_dismissed') === '1'
@@ -178,19 +176,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       return null
     } finally {
       setCheckingUpdate(false)
-    }
-  }
-
-  const handleToggleRecentUpdates = async () => {
-    if (localUpdateInfo?.release_notes) {
-      setShowRecentUpdates((prev) => !prev)
-      return
-    }
-    const res = await handleCheckForUpdates(false)
-    if (res?.release_notes) {
-      setShowRecentUpdates(true)
-    } else {
-      void api.openExternal(res?.release_url || 'https://github.com/open-free-llm-api/lapwing/releases')
     }
   }
 
@@ -2265,33 +2250,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       </button>
                     )}
                     {localUpdateInfo.status === 'update_available' && (localUpdateInfo.download_url || localUpdateInfo.release_url) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void api.openExternal(localUpdateInfo.download_url || localUpdateInfo.release_url!)
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{t('settings.about_download_update')}</span>
-                      </button>
-                    )}
-                  </div>
-                  {(localUpdateInfo.status === 'update_available' || showRecentUpdates) && localUpdateInfo.release_notes && (
-                    <div className="notes-scroll bg-white/70 border border-slate-200/70 rounded-xl px-3 py-2 max-h-96 overflow-y-auto">
-                      <MarkdownNotes source={localUpdateInfo.release_notes.replace(/\.\.\.\s*$/, '')} />
-                      {localUpdateInfo.release_notes.trimEnd().endsWith('...') && localUpdateInfo.release_url && (
+                      <div className="flex items-center gap-2">
+                        {localUpdateInfo.release_url && (
+                          <button
+                            type="button"
+                            onClick={() => void api.openExternal(localUpdateInfo.release_url!)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-violet-200 bg-white/80 hover:bg-white text-label-violet-700 text-xs font-medium transition-colors cursor-pointer"
+                          >
+                            <span>{t('settings.about_release_notes')}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => void api.openExternal(localUpdateInfo.release_url!)}
-                          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-label-violet-700 hover:text-label-violet-900 transition-colors cursor-pointer"
+                          onClick={() =>
+                            void api.openExternal(localUpdateInfo.download_url || localUpdateInfo.release_url!)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                         >
-                          <span>{t('settings.about_full_release_notes')}</span>
-                          <ExternalLink className="w-3 h-3" />
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{t('settings.about_download_update')}</span>
                         </button>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
+                  </div>
                   {localUpdateInfo.status === 'error' && localUpdateInfo.error && (
                     <p className="text-[11px] text-label-rose-600 font-mono break-all">{localUpdateInfo.error}</p>
                   )}
@@ -2308,19 +2290,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
                   <span>{checkingUpdate ? t('settings.about_checking_update') : t('settings.about_check_update')}</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={checkingUpdate}
-                  onClick={() => void handleToggleRecentUpdates()}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
-                    showRecentUpdates && localUpdateInfo?.release_notes
-                      ? 'border-violet-200 bg-violet-50 text-label-violet-700'
-                      : 'border-slate-200 bg-panel hover:bg-slate-50 text-label-slate-700'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-label-violet-500" />
-                  <span>{t('settings.about_recent_updates')}</span>
-                </button>
+
                 <button
                   type="button"
                   onClick={() => void handleCopyAboutInfo()}
