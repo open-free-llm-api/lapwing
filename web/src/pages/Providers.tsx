@@ -339,6 +339,8 @@ interface ProvidersPageProps {
   initialSelectedId?: string | null
   openAddNonce?: number
   onAddNonceConsumed?: () => void
+  openEditNonce?: number
+  onEditNonceConsumed?: () => void
   onNavigateTab?: (tab: string, extra?: any) => void
   onOpenCloudImport?: (mode: 'vault' | 'catalog') => void
   cloudRefreshNonce?: number
@@ -349,6 +351,8 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   initialSelectedId,
   openAddNonce,
   onAddNonceConsumed,
+  openEditNonce,
+  onEditNonceConsumed,
   onNavigateTab,
   onOpenCloudImport,
   cloudRefreshNonce,
@@ -1224,6 +1228,18 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       onAddNonceConsumed?.()
     }
   }, [openAddNonce, onAddNonceConsumed])
+
+  useEffect(() => {
+    if (openEditNonce && openEditNonce > 0) {
+      // Close the drawer first: two modal dialogs mounting in the same
+      // commit stack in tree order, and the drawer would end up above the
+      // edit form, leaving it unclickable. One modal at a time.
+      const targetId = selectedIdRef.current
+      setSelectedId('')
+      handleOpenEdit(targetId || undefined)
+      onEditNonceConsumed?.()
+    }
+  }, [openEditNonce, onEditNonceConsumed])
 
   const handleOpenAddSameType = (sourceId: string) => {
     cancelModalBatchProbe()

@@ -33,7 +33,7 @@ import {
   PiIcon,
   getProviderIcon,
 } from '../components/ProviderIcons'
-import { OverviewSetup } from '../components/OverviewSetup'
+import { OverviewSetup, SetupAgentNudge } from '../components/OverviewSetup'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { copyToClipboard } from '../utils/clipboard'
 import { formatProviderLabel } from '../utils/providerDisplay'
@@ -88,6 +88,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const [agentList, setAgentList] = useState<any[]>([])
   const [setupPreference, setSetupPreference] = useState(() => localStorage.getItem('overview.dashboard') || '')
+  const [agentNudgeDismissed, setAgentNudgeDismissed] = useState(
+    () => localStorage.getItem('lapwing.agent-nudge-dismissed') === '1',
+  )
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const hasLoadedRef = useRef(false)
   const latestLoad = useRef(0)
@@ -154,13 +157,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       if (nextFailed.length === 0) {
         setLastFullRefresh(formatTimeOnly(new Date().toISOString()))
       }
-      if (
-        s?.setup_activity?.client_succeeded ||
-        (s?.setup_activity?.playground_succeeded &&
-          agRes?.agents?.some(
-            (a) => a.supports_proxy !== false && a.integration_mode !== 'config_only' && (a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured')),
-          ))
-      )
+      if (s?.setup_activity?.client_succeeded || s?.setup_activity?.playground_succeeded)
         chooseDashboard('completed')
       if (s) {
         setStats(s)
@@ -471,10 +468,18 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const agentConnectedForSetup = agentList.some(
     (a) => a.supports_proxy !== false && a.integration_mode !== 'config_only' && (a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured')),
   )
-  const setupDone =
-    stats.setup_activity.client_succeeded ||
-    (stats.setup_activity.playground_succeeded && agentConnectedForSetup)
+  // The gateway is live once the Playground answers (or a real agent
+  // request succeeds); connecting an agent is a follow-up, not a gate.
+  const setupDone = stats.setup_activity.client_succeeded || stats.setup_activity.playground_succeeded
   const showSetup = !setupPreference && !setupDone
+  const dismissAgentNudge = () => {
+    try {
+      localStorage.setItem('lapwing.agent-nudge-dismissed', '1')
+    } catch {
+      // ignore
+    }
+    setAgentNudgeDismissed(true)
+  }
   const partialSectionsText = failedSections
     .map((sec) => t(`overview.section_${sec}`))
     .join(t('common.list_separator'))
@@ -629,6 +634,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           onNavigate={(tab, extra) => onNavigateTab?.(tab, extra)} onOpenCloudImport={onOpenCloudImport}
           onResume={handleTogglePause} onSkip={() => chooseDashboard('skipped')} />
       ) : <>
+      {setupDone && !agentConnectedForSetup && !agentNudgeDismissed && (
+        <SetupAgentNudge agents={agentList} onNavigate={(tab, extra) => onNavigateTab?.(tab, extra)} onDismiss={dismissAgentNudge} />
+      )}
       {setupPreference === 'skipped' && <button type="button" onClick={() => chooseDashboard('')} className="cursor-pointer text-xs font-medium text-label-violet-700 hover:underline">{t('setup.reopen')}</button>}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {(() => {

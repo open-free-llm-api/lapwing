@@ -23,6 +23,7 @@ export const App: React.FC = () => {
   const [playgroundProvider, setPlaygroundProvider] = useState<string>('')
   const [selectedProviderId, setSelectedProviderId] = useState<string>('')
   const [providerOpenAddNonce, setProviderOpenAddNonce] = useState<number>(0)
+  const [providerOpenEditNonce, setProviderOpenEditNonce] = useState<number>(0)
   const [logsProviderId, setLogsProviderId] = useState<string>('all')
   const [defaultModel, setDefaultModel] = useState<string>('auto')
   const [gatewayConfig, setGatewayConfig] = useState<GatewayConfig | null>(null)
@@ -378,6 +379,9 @@ export const App: React.FC = () => {
                 if (tab === 'providers' && extra?.action === 'add') {
                   setProviderOpenAddNonce((n) => n + 1)
                 }
+                if (tab === 'providers' && extra?.action === 'edit') {
+                  setProviderOpenEditNonce((n) => n + 1)
+                }
                 if (tab === 'logs') {
                   setLogsProviderId(extra?.provider || 'all')
                 }
@@ -390,6 +394,8 @@ export const App: React.FC = () => {
               initialSelectedId={selectedProviderId}
               openAddNonce={providerOpenAddNonce}
               onAddNonceConsumed={() => setProviderOpenAddNonce(0)}
+              openEditNonce={providerOpenEditNonce}
+              onEditNonceConsumed={() => setProviderOpenEditNonce(0)}
               cloudRefreshNonce={cloudRefreshNonce}
               onOpenCloudImport={(mode) => openCloudImport(mode)}
               onNotify={showToast}
@@ -426,6 +432,9 @@ export const App: React.FC = () => {
                 }
                 if (tab === 'providers' && extra?.action === 'add') {
                   setProviderOpenAddNonce((n) => n + 1)
+                }
+                if (tab === 'providers' && extra?.action === 'edit') {
+                  setProviderOpenEditNonce((n) => n + 1)
                 }
                 setCurrentTab(tab as TabType)
               }}
