@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -102,6 +103,14 @@ func terminateProcess(pid int) error {
 
 func forceKillProcess(pid int) error {
 	return syscall.Kill(pid, syscall.SIGKILL)
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // ShowDesktopError displays a native OS error alert on desktop startup failure.

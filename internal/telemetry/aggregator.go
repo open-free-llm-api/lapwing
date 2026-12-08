@@ -11,6 +11,7 @@ const (
 	defaultLLMFlushPeriod       = 5 * time.Minute
 	defaultShutdownFlushTimeout = 3 * time.Second
 	maxLLMAggregateBuckets      = 64
+	maxPendingRetryPayloads     = maxLLMAggregateBuckets * 2
 	maxAggregateCount           = 100000000
 	maxWindowSeconds            = 86400
 	maxFlushAttempts            = 3
@@ -40,10 +41,6 @@ type llmUsageBucket struct {
 	statusCode           int
 	mixedStatusCode      bool
 	windowStartedAt      time.Time
-	flushAttempts        int
-	// flushUUID is the stable event uuid assigned at first flush attempt and
-	// kept across requeues so ingestion can deduplicate retried deliveries.
-	flushUUID string
 }
 
 type llmErrorKey struct {
@@ -62,10 +59,11 @@ type llmErrorBucket struct {
 	durationSumMs   int64
 	streamCount     int
 	windowStartedAt time.Time
-	flushAttempts   int
-	// flushUUID is the stable event uuid assigned at first flush attempt and
-	// kept across requeues so ingestion can deduplicate retried deliveries.
-	flushUUID string
+}
+
+type retryEvent struct {
+	payload  EventPayload
+	attempts int
 }
 
 type drainedUsageEntry struct {
@@ -84,6 +82,7 @@ type llmAggregator struct {
 	mu               sync.Mutex
 	usage            map[llmUsageKey]*llmUsageBucket
 	errors           map[llmErrorKey]*llmErrorBucket
+	retries          []retryEvent
 	hasUsageOverflow bool
 	usageOverflowKey llmUsageKey
 	hasErrorOverflow bool
@@ -100,7 +99,7 @@ func newLLMAggregator() *llmAggregator {
 func (a *llmAggregator) hasPending() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return len(a.usage) > 0 || len(a.errors) > 0
+	return len(a.usage) > 0 || len(a.errors) > 0 || len(a.retries) > 0
 }
 
 func (a *llmAggregator) record(now time.Time, ev LLMRequestEvent) {
@@ -315,16 +314,18 @@ func (a *llmAggregator) getOrCreateErrorBucketLocked(key llmErrorKey, now time.T
 	return b
 }
 
-func (a *llmAggregator) drain() ([]drainedUsageEntry, []drainedErrorEntry) {
+func (a *llmAggregator) drain() ([]drainedUsageEntry, []drainedErrorEntry, []retryEvent) {
 	a.mu.Lock()
-	if len(a.usage) == 0 && len(a.errors) == 0 {
+	if len(a.usage) == 0 && len(a.errors) == 0 && len(a.retries) == 0 {
 		a.mu.Unlock()
-		return nil, nil
+		return nil, nil, nil
 	}
 	usageMap := a.usage
 	errorMap := a.errors
+	retries := a.retries
 	a.usage = make(map[llmUsageKey]*llmUsageBucket)
 	a.errors = make(map[llmErrorKey]*llmErrorBucket)
+	a.retries = nil
 	a.hasUsageOverflow = false
 	a.usageOverflowKey = llmUsageKey{}
 	a.hasErrorOverflow = false
@@ -373,40 +374,32 @@ func (a *llmAggregator) drain() ([]drainedUsageEntry, []drainedErrorEntry) {
 		return ki.Protocol < kj.Protocol
 	})
 
-	return usageEntries, errorEntries
+	return usageEntries, errorEntries, retries
 }
 
-func (a *llmAggregator) requeueUsage(entries []drainedUsageEntry) {
+// requeueRetries stores failed, already-built immutable EventPayloads in a
+// bounded retry queue rather than merging them back into live aggregation maps.
+// Keeping retries immutable preserves the original uuid, timestamp, distinct_id,
+// and window_seconds while ensuring new traffic gets fresh buckets and uuids so
+// ingestion deduplication can never drop subsequent windows.
+func (a *llmAggregator) requeueRetries(entries []retryEvent) {
 	if len(entries) == 0 {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, entry := range entries {
-		if entry.bucket.flushAttempts >= maxFlushAttempts {
+		if entry.attempts >= maxFlushAttempts {
 			continue
 		}
-		b := entry.bucket
-		b.flushAttempts++
-		dst := a.getOrCreateUsageBucketLocked(entry.key, b.windowStartedAt)
-		mergeUsageBucket(dst, &b)
+		a.retries = append(a.retries, entry)
 	}
-}
-
-func (a *llmAggregator) requeueError(entries []drainedErrorEntry) {
-	if len(entries) == 0 {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, entry := range entries {
-		if entry.bucket.flushAttempts >= maxFlushAttempts {
-			continue
+	if overflow := len(a.retries) - maxPendingRetryPayloads; overflow > 0 {
+		copy(a.retries, a.retries[overflow:])
+		for i := maxPendingRetryPayloads; i < len(a.retries); i++ {
+			a.retries[i] = retryEvent{}
 		}
-		b := entry.bucket
-		b.flushAttempts++
-		dst := a.getOrCreateErrorBucketLocked(entry.key, b.windowStartedAt)
-		mergeErrorBucket(dst, &b)
+		a.retries = a.retries[:maxPendingRetryPayloads]
 	}
 }
 
@@ -414,9 +407,6 @@ func mergeUsageBucket(dst, src *llmUsageBucket) {
 	if dst.requestCount == 0 {
 		*dst = *src
 		return
-	}
-	if dst.flushUUID == "" {
-		dst.flushUUID = src.flushUUID
 	}
 	dst.requestCount = clampInt(dst.requestCount+src.requestCount, 0, maxAggregateCount)
 	dst.successCount = clampInt(dst.successCount+src.successCount, 0, maxAggregateCount)
@@ -437,9 +427,6 @@ func mergeUsageBucket(dst, src *llmUsageBucket) {
 	if !src.windowStartedAt.IsZero() && (dst.windowStartedAt.IsZero() || src.windowStartedAt.Before(dst.windowStartedAt)) {
 		dst.windowStartedAt = src.windowStartedAt
 	}
-	if src.flushAttempts > dst.flushAttempts {
-		dst.flushAttempts = src.flushAttempts
-	}
 }
 
 func mergeErrorBucket(dst, src *llmErrorBucket) {
@@ -447,18 +434,12 @@ func mergeErrorBucket(dst, src *llmErrorBucket) {
 		*dst = *src
 		return
 	}
-	if dst.flushUUID == "" {
-		dst.flushUUID = src.flushUUID
-	}
 	dst.errorCount = clampInt(dst.errorCount+src.errorCount, 0, maxAggregateCount)
 	dst.failoverCount = clampInt(dst.failoverCount+src.failoverCount, 0, maxAggregateCount)
 	dst.streamCount = clampInt(dst.streamCount+src.streamCount, 0, maxAggregateCount)
 	dst.durationSumMs += src.durationSumMs
 	if !src.windowStartedAt.IsZero() && (dst.windowStartedAt.IsZero() || src.windowStartedAt.Before(dst.windowStartedAt)) {
 		dst.windowStartedAt = src.windowStartedAt
-	}
-	if src.flushAttempts > dst.flushAttempts {
-		dst.flushAttempts = src.flushAttempts
 	}
 }
 

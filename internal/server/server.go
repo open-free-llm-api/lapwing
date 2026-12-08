@@ -70,6 +70,7 @@ type Server struct {
 	cloud            *cloud.Manager
 	telemetry        *telemetry.Client
 	appMode          string
+	upgradedFrom     string
 	uiLanguage       string
 	client           *http.Client
 	adapters         map[string]adapter.UpstreamAdapter
@@ -1434,6 +1435,18 @@ func (s *Server) listeningStateSnapshot() (listenPort string, listenAllowLAN boo
 	return
 }
 
+func (s *Server) SetUpgradedFrom(fromVersion string) {
+	s.mu.Lock()
+	s.upgradedFrom = strings.TrimSpace(fromVersion)
+	s.mu.Unlock()
+}
+
+func (s *Server) getUpgradedFrom() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.upgradedFrom
+}
+
 func (s *Server) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	listenPort, listenAllowLAN, cfgPort, _, pendingRestart, paused := s.listeningStateSnapshot()
@@ -1441,7 +1454,7 @@ func (s *Server) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	if effectivePort == "" {
 		effectivePort = cfgPort
 	}
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	payload := map[string]interface{}{
 		"status":           "ok",
 		"port":             effectivePort,
 		"listen_port":      listenPort,
@@ -1455,7 +1468,11 @@ func (s *Server) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		"build_time":       BuildTime,
 		"go_version":       runtime.Version(),
 		"paused":           paused,
-	})
+	}
+	if from := s.getUpgradedFrom(); from != "" {
+		payload["upgraded_from"] = from
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
@@ -2136,6 +2153,9 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 				"port":             cfgPort,
 				"lan_url":          lanURL,
 			},
+		}
+		if from := s.getUpgradedFrom(); from != "" {
+			resMap["upgraded_from"] = from
 		}
 		_ = json.NewEncoder(w).Encode(resMap)
 		return

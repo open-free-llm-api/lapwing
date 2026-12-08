@@ -663,6 +663,10 @@ func TestSystemProxyParsersAndAutoProxyPrecedence(t *testing.T) {
 	if got := winSingle.proxyForRequest(reqIntranet); got != nil {
 		t.Fatalf("expected <local> rule to bypass single-label host, got %v", got)
 	}
+	reqExtIPv6, _ := http.NewRequest("GET", "https://[2606:4700::1]/v1/events", nil)
+	if got := winSingle.proxyForRequest(reqExtIPv6); got == nil || got.String() != "http://127.0.0.1:10809" {
+		t.Fatalf("expected <local> rule NOT to bypass external IPv6 literal, got %v", got)
+	}
 	winMapped := parseWindowsProxyServer("http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080", "")
 	if winMapped.HTTPProxy.String() != "http://127.0.0.1:8080" || winMapped.HTTPSProxy.String() != "http://127.0.0.1:8443" || winMapped.SOCKSProxy.String() != "socks5://127.0.0.1:1080" {
 		t.Fatalf("unexpected Windows mapped proxy: %+v", winMapped)

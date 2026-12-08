@@ -48,6 +48,7 @@ export const App: React.FC = () => {
   const [pendingDeepLink, setPendingDeepLink] = useState<DeepLinkPending | null>(null)
   const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+  const upgradedToastShownRef = useRef<string>('')
 
   const showToast = useCallback((text: string, type: 'success' | 'info' | 'error' = 'success') => {
     if (toastTimerRef.current !== null) {
@@ -146,6 +147,33 @@ export const App: React.FC = () => {
       }
       if (cfgRes?.version) {
         setAppVersion(cfgRes.version)
+      }
+      if (cfgRes?.upgraded_from && cfgRes?.version) {
+        const upgradeKey = `${cfgRes.upgraded_from}->${cfgRes.version}`
+        let alreadyShown = upgradedToastShownRef.current === upgradeKey
+        if (!alreadyShown) {
+          try {
+            alreadyShown = sessionStorage.getItem('lapwing.upgradedToastKey') === upgradeKey
+          } catch {
+            // sessionStorage unavailable: fall back to ref guard
+          }
+        }
+        if (!alreadyShown) {
+          upgradedToastShownRef.current = upgradeKey
+          try {
+            sessionStorage.setItem('lapwing.upgradedToastKey', upgradeKey)
+          } catch {
+            // ignore storage errors
+          }
+          const fmtVer = (v: string) => `v${v.replace(/^v/i, '')}`
+          showToast(
+            t('update_banner.upgraded_toast', {
+              from: fmtVer(cfgRes.upgraded_from),
+              to: fmtVer(cfgRes.version),
+            }),
+            'success'
+          )
+        }
       }
 
       if (statsRes && typeof statsRes.paused === 'boolean') {

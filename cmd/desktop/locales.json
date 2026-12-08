@@ -11,7 +11,8 @@
     "settings_menu": "Settings…",
     "startup_error_title": "Lapwing Startup Failed",
     "startup_setup_failed": "Failed to initialize gateway core: %v",
-    "startup_bind_failed": "Failed to bind gateway port %s: %v"
+    "startup_bind_failed": "Failed to bind gateway port %s: %v",
+    "startup_upgrade_failed": "Could not stop the running older Lapwing (v%s). Please quit the older version from the system tray or menu bar, then relaunch Lapwing v%s."
   },
   "zh": {
     "open_dashboard": "打开仪表盘",
@@ -25,6 +26,7 @@
     "settings_menu": "设置…",
     "startup_error_title": "Lapwing 启动失败",
     "startup_setup_failed": "初始化网关核心失败：%v",
-    "startup_bind_failed": "网关端口 %s 绑定失败：%v"
+    "startup_bind_failed": "网关端口 %s 绑定失败：%v",
+    "startup_upgrade_failed": "无法自动关闭正在运行的旧版本 Lapwing（v%s）。请先从系统托盘或菜单栏手动退出旧版本后，再重新打开 v%s。"
   }
 }

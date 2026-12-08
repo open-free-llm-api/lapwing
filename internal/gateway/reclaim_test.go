@@ -3,9 +3,11 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,5 +208,182 @@ func TestListenOrReclaimNeverKillsSelfPID(t *testing.T) {
 	}
 	if gw.IsListening() {
 		t.Fatal("gw.IsListening() must stay false")
+	}
+}
+
+func TestIsNewerVersion(t *testing.T) {
+	cases := []struct {
+		current string
+		running string
+		want    bool
+	}{
+		{"0.1.8", "0.1.7", true},
+		{"v0.2.0", "0.1.9", true},
+		{"0.1.7", "0.1.7", false},
+		{"0.1.6", "0.1.7", false},
+		{"0.1.7", "0.1.7-dev", true},
+		{"0.1.7-dev", "0.1.7", false},
+		{"0.1.8", "0.1.8-beta.1", true},
+		{"0.1.8-beta.2", "0.1.8-beta.1", true},
+		{"", "0.1.7", false},
+		{"0.1.8", "", false},
+		{"invalid", "0.1.7", false},
+		{"0.1.8", "invalid", false},
+	}
+	for _, tc := range cases {
+		if got := IsNewerVersion(tc.current, tc.running); got != tc.want {
+			t.Errorf("IsNewerVersion(%q, %q) = %v, want %v", tc.current, tc.running, got, tc.want)
+		}
+	}
+}
+
+func TestReclaimOlderDesktopInstanceVersionAndDeepLinkGuards(t *testing.T) {
+	tmpHome := t.TempDir()
+	tmpData := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("GATEWAY_DATA_DIR", tmpData)
+	t.Setenv("PORT", "")
+
+	oldLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := oldLn.Addr().(*net.TCPAddr).Port
+
+	var stopCalls atomic.Int32
+	var oldSrv *http.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"status":"ok","port":"%d","version":"0.1.7"}`, port)
+	})
+	mux.HandleFunc("/api/gateway/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		stopCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"success":true}`))
+		go func() {
+			_ = oldSrv.Close()
+		}()
+	})
+	oldSrv = &http.Server{Handler: mux}
+	go func() {
+		_ = oldSrv.Serve(oldLn)
+	}()
+	t.Cleanup(func() {
+		_ = oldSrv.Close()
+	})
+
+	cfgPath := filepath.Join(tmpData, "config.toml")
+	cfgTOML := fmt.Sprintf("host = \"127.0.0.1\"\nport = \"%d\"\ndb_path = %q\n", port, filepath.Join(tmpData, "gateway.db"))
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same version must NOT stop running instance.
+	if from, err := ReclaimOlderDesktopInstance(cfgPath, "0.1.7", nil); err != nil || from != "" {
+		t.Fatalf("same version should not reclaim running instance, got from=%q err=%v", from, err)
+	}
+	// Older version accidentally launched must NOT stop newer running instance.
+	if from, err := ReclaimOlderDesktopInstance(cfgPath, "0.1.6", nil); err != nil || from != "" {
+		t.Fatalf("older version should not reclaim newer running instance, got from=%q err=%v", from, err)
+	}
+	// Deep-link launch must hand off via single-instance lock without stopping the running instance.
+	if from, err := ReclaimOlderDesktopInstance(cfgPath, "0.1.8", []string{"lapwing://v1/import?data=abc"}); err != nil || from != "" {
+		t.Fatalf("deep-link launch should not reclaim running instance, got from=%q err=%v", from, err)
+	}
+	if got := stopCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 stop requests for guarded launches, got %d", got)
+	}
+
+	// Strictly newer normal launch MUST gracefully stop 0.1.7 and report upgradedFrom="0.1.7".
+	from, err := ReclaimOlderDesktopInstance(cfgPath, "0.1.8", nil)
+	if err != nil || from != "0.1.7" {
+		t.Fatalf("expected newer version to replace 0.1.7, got from=%q err=%v", from, err)
+	}
+	if got := stopCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 stop request, got %d", got)
+	}
+}
+
+func TestReclaimOlderDesktopInstanceReturnsErrorWhenOldInstanceRefusesToStop(t *testing.T) {
+	stubbornLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := stubbornLn.Addr().(*net.TCPAddr).Port
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"status":"ok","port":"%d","version":"0.1.7"}`, port)
+	})
+	mux.HandleFunc("/api/gateway/stop", func(w http.ResponseWriter, r *http.Request) {
+		// Intentionally refuse to stop to simulate a hung/unstoppable older instance.
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() {
+		_ = srv.Serve(stubbornLn)
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+	})
+
+	from, err := reclaimOlderInstanceOnPortWithTimeouts(port, "0.1.8", 200*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected non-nil error when older Lapwing refuses to exit")
+	}
+	if from != "0.1.7" {
+		t.Fatalf("expected detected older version 0.1.7 alongside error, got %q", from)
+	}
+}
+
+func TestSetupWithOptionsExposesUpgradedFromInHealthAndConfig(t *testing.T) {
+	tmpHome := t.TempDir()
+	tmpData := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("GATEWAY_DATA_DIR", tmpData)
+
+	cfgPath := filepath.Join(tmpData, "config.toml")
+	cfgTOML := fmt.Sprintf("host = \"127.0.0.1\"\nport = \"0\"\ndb_path = %q\n", filepath.Join(tmpData, "gateway.db"))
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	gw, err := SetupWithOptions(cfgPath, Options{
+		AppMode:      "desktop",
+		UpgradedFrom: "0.1.7",
+	})
+	if err != nil {
+		t.Fatalf("SetupWithOptions failed: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = gw.Shutdown(ctx)
+	})
+
+	handler := gw.Server.Routes()
+	for _, path := range []string{"/api/health", "/api/config"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", path, w.Code, w.Body.String())
+		}
+		var body map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if body["upgraded_from"] != "0.1.7" {
+			t.Fatalf("GET %s expected upgraded_from=0.1.7, got %v", path, body["upgraded_from"])
+		}
 	}
 }

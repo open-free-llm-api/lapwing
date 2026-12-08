@@ -179,7 +179,7 @@ func matchProxyBypass(host string, rules []string, allowBareSuffix bool) bool {
 			return true
 		}
 		if rule == "<local>" {
-			if !strings.Contains(h, ".") {
+			if ip == nil && !strings.Contains(h, ".") && !strings.Contains(h, ":") {
 				return true
 			}
 			continue

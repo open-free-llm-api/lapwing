@@ -56,7 +56,8 @@
     "title": "Lapwing {{version}} is available",
     "desc": "You are on {{current}}",
     "action": "View update",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "upgraded_toast": "Upgraded from {{from}} to {{to}}"
   },
   "common": {
     "online": "ONLINE",

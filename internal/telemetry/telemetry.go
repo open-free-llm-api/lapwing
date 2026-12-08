@@ -23,12 +23,17 @@ import (
 var DefaultEndpoint = ""
 
 const (
-	defaultStartupDelay    = 5 * time.Second
-	defaultHeartbeatCheck  = 1 * time.Hour
-	defaultHeartbeatPeriod = 24 * time.Hour
-	defaultHTTPTimeout     = 10 * time.Second
-	eventQueueCapacity     = 128
-	llmFlushConcurrency    = 4
+	defaultStartupDelay      = 5 * time.Second
+	defaultStartupRetryDelay = 30 * time.Second
+	defaultProductRetryDelay = 30 * time.Second
+	defaultHeartbeatCheck    = 1 * time.Hour
+	defaultHeartbeatPeriod   = 24 * time.Hour
+	defaultHTTPTimeout       = 10 * time.Second
+	eventQueueCapacity       = 128
+	llmFlushConcurrency      = 4
+	maxStartupAttempts       = 3
+	maxProductEventAttempts  = 3
+	maxPendingProductRetries = 64
 )
 
 // Snapshot contains only privacy-safe aggregate runtime metadata collected from the local gateway.
@@ -105,6 +110,8 @@ type Options struct {
 	SnapshotFn           SnapshotFunc
 	LiteSnapshotFn       SnapshotFunc
 	StartupDelay         time.Duration
+	StartupRetryDelay    time.Duration
+	ProductRetryDelay    time.Duration
 	HeartbeatCheck       time.Duration
 	HeartbeatPeriod      time.Duration
 	LLMFlushPeriod       time.Duration
@@ -138,6 +145,8 @@ type Client struct {
 	snapshotFn           SnapshotFunc
 	liteSnapshotFn       SnapshotFunc
 	startupDelay         time.Duration
+	startupRetryDelay    time.Duration
+	productRetryDelay    time.Duration
 	heartbeatCheck       time.Duration
 	heartbeatPeriod      time.Duration
 	llmFlushPeriod       time.Duration
@@ -156,6 +165,7 @@ type Client struct {
 	stopOnce       sync.Once
 	canceledMu     sync.Mutex
 	canceledEvents []EventPayload
+	productRetries []retryEvent
 
 	lifeMu  sync.Mutex
 	started bool
@@ -171,6 +181,16 @@ func New(opts Options) *Client {
 		startupDelay = defaultStartupDelay
 	} else if startupDelay < 0 {
 		startupDelay = 0
+	}
+
+	startupRetryDelay := opts.StartupRetryDelay
+	if startupRetryDelay <= 0 {
+		startupRetryDelay = defaultStartupRetryDelay
+	}
+
+	productRetryDelay := opts.ProductRetryDelay
+	if productRetryDelay <= 0 {
+		productRetryDelay = defaultProductRetryDelay
 	}
 
 	hbCheck := opts.HeartbeatCheck
@@ -223,6 +243,8 @@ func New(opts Options) *Client {
 		snapshotFn:           opts.SnapshotFn,
 		liteSnapshotFn:       opts.LiteSnapshotFn,
 		startupDelay:         startupDelay,
+		startupRetryDelay:    startupRetryDelay,
+		productRetryDelay:    productRetryDelay,
 		heartbeatCheck:       hbCheck,
 		heartbeatPeriod:      hbPeriod,
 		llmFlushPeriod:       llmFlushPeriod,
@@ -571,7 +593,12 @@ func (c *Client) drainQueue() []EventPayload {
 	c.canceledMu.Lock()
 	out := c.canceledEvents
 	c.canceledEvents = nil
+	retries := c.productRetries
+	c.productRetries = nil
 	c.canceledMu.Unlock()
+	for _, r := range retries {
+		out = append(out, r.payload)
+	}
 	for {
 		select {
 		case ev := <-c.queue:
@@ -580,6 +607,44 @@ func (c *Client) drainQueue() []EventPayload {
 			return out
 		}
 	}
+}
+
+func (c *Client) enqueueProductRetries(entries []retryEvent) {
+	if len(entries) == 0 {
+		return
+	}
+	c.canceledMu.Lock()
+	defer c.canceledMu.Unlock()
+	for _, entry := range entries {
+		if entry.attempts >= maxProductEventAttempts {
+			continue
+		}
+		c.productRetries = append(c.productRetries, entry)
+	}
+	if overflow := len(c.productRetries) - maxPendingProductRetries; overflow > 0 {
+		copy(c.productRetries, c.productRetries[overflow:])
+		for i := maxPendingProductRetries; i < len(c.productRetries); i++ {
+			c.productRetries[i] = retryEvent{}
+		}
+		c.productRetries = c.productRetries[:maxPendingProductRetries]
+	}
+}
+
+func (c *Client) popProductRetries() []retryEvent {
+	c.canceledMu.Lock()
+	out := c.productRetries
+	c.productRetries = nil
+	c.canceledMu.Unlock()
+	return out
+}
+
+func (c *Client) appendCanceledEvents(events ...EventPayload) {
+	if len(events) == 0 {
+		return
+	}
+	c.canceledMu.Lock()
+	c.canceledEvents = append(c.canceledEvents, events...)
+	c.canceledMu.Unlock()
 }
 
 func (c *Client) flushQueuedEvents(ctx context.Context, events []EventPayload) {
@@ -617,6 +682,27 @@ func (c *Client) flushQueuedEvents(ctx context.Context, events []EventPayload) {
 	wg.Wait()
 }
 
+type startupRetryState struct {
+	attempts     int
+	startPending *EventPayload
+	hbPending    *EventPayload
+	hbTimestamp  int64
+}
+
+func (c *Client) startupRetryDelayFor(completedAttempts int) time.Duration {
+	if completedAttempts <= 1 {
+		return c.startupRetryDelay
+	}
+	return c.startupRetryDelay * 4
+}
+
+func (c *Client) productRetryDelayFor(completedAttempts int) time.Duration {
+	if completedAttempts <= 1 {
+		return c.productRetryDelay
+	}
+	return c.productRetryDelay * 2
+}
+
 func (c *Client) runLoop(ctx context.Context) {
 	defer c.wg.Done()
 
@@ -632,6 +718,53 @@ func (c *Client) runLoop(ctx context.Context) {
 		startupCh = startupTimer.C
 	}
 
+	var (
+		startupState      startupRetryState
+		startupRetryTimer *time.Timer
+		startupRetryCh    <-chan time.Time
+	)
+	stopStartupRetry := func() {
+		if startupRetryTimer != nil {
+			startupRetryTimer.Stop()
+			startupRetryTimer = nil
+		}
+		startupRetryCh = nil
+	}
+	defer stopStartupRetry()
+	armStartupRetry := func() {
+		if (startupState.startPending == nil && startupState.hbPending == nil) ||
+			startupState.attempts >= maxStartupAttempts ||
+			ctx.Err() != nil {
+			startupState.startPending = nil
+			startupState.hbPending = nil
+			stopStartupRetry()
+			return
+		}
+		stopStartupRetry()
+		startupRetryTimer = time.NewTimer(c.startupRetryDelayFor(startupState.attempts))
+		startupRetryCh = startupRetryTimer.C
+	}
+
+	var (
+		productRetryTimer *time.Timer
+		productRetryCh    <-chan time.Time
+	)
+	stopProductRetry := func() {
+		if productRetryTimer != nil {
+			productRetryTimer.Stop()
+			productRetryTimer = nil
+		}
+		productRetryCh = nil
+	}
+	defer stopProductRetry()
+	armProductRetry := func(completedAttempts int) {
+		if productRetryTimer != nil || ctx.Err() != nil {
+			return
+		}
+		productRetryTimer = time.NewTimer(c.productRetryDelayFor(completedAttempts))
+		productRetryCh = productRetryTimer.C
+	}
+
 	hbTicker := time.NewTicker(c.heartbeatCheck)
 	defer hbTicker.Stop()
 
@@ -645,14 +778,28 @@ func (c *Client) runLoop(ctx context.Context) {
 		case <-c.stopCh:
 			return
 		case ev := <-c.queue:
-			if !c.deliverEvent(ctx, ev) && ctx.Err() != nil {
-				c.canceledMu.Lock()
-				c.canceledEvents = append(c.canceledEvents, ev)
-				c.canceledMu.Unlock()
+			ok, retryable := c.deliverEventResult(ctx, ev)
+			if !ok {
+				if ctx.Err() != nil {
+					c.appendCanceledEvents(ev)
+				} else if retryable && maxProductEventAttempts > 1 {
+					c.enqueueProductRetries([]retryEvent{{payload: ev, attempts: 1}})
+					armProductRetry(1)
+				}
+			}
+		case <-productRetryCh:
+			stopProductRetry()
+			if nextAttempt := c.flushProductRetries(ctx); nextAttempt > 0 {
+				armProductRetry(nextAttempt)
 			}
 		case <-startupCh:
 			startupCh = nil
-			c.sendStartupAndMaybeHeartbeat(ctx)
+			c.attemptStartupAndMaybeHeartbeat(ctx, &startupState)
+			armStartupRetry()
+		case <-startupRetryCh:
+			stopStartupRetry()
+			c.attemptStartupAndMaybeHeartbeat(ctx, &startupState)
+			armStartupRetry()
 		case <-hbTicker.C:
 			c.maybeSendHeartbeat(ctx)
 		case <-llmTicker.C:
@@ -661,32 +808,127 @@ func (c *Client) runLoop(ctx context.Context) {
 	}
 }
 
-func (c *Client) sendStartupAndMaybeHeartbeat(ctx context.Context) {
+func (c *Client) flushProductRetries(ctx context.Context) int {
+	batch := c.popProductRetries()
+	if len(batch) == 0 {
+		return 0
+	}
+	snap := c.takeLiteSnapshot()
+	st := c.evaluateState(snap.ConfigEnabled, snap.Version)
+	if !st.effectiveActive {
+		return 0
+	}
+
+	var (
+		remaining   []retryEvent
+		maxAttempts int
+	)
+	flushCanceled := func(pending []retryEvent) {
+		for _, r := range remaining {
+			c.appendCanceledEvents(r.payload)
+		}
+		for _, rest := range pending {
+			c.appendCanceledEvents(rest.payload)
+		}
+	}
+
+	for i, item := range batch {
+		if ctx.Err() != nil {
+			flushCanceled(batch[i:])
+			return 0
+		}
+		ok, retryable := c.deliverWithStateResult(ctx, st, item.payload)
+		if ok {
+			continue
+		}
+		if ctx.Err() != nil {
+			flushCanceled(batch[i:])
+			return 0
+		}
+		nextAttempts := item.attempts + 1
+		if retryable && nextAttempts < maxProductEventAttempts {
+			remaining = append(remaining, retryEvent{
+				payload:  item.payload,
+				attempts: nextAttempts,
+			})
+			if nextAttempts > maxAttempts {
+				maxAttempts = nextAttempts
+			}
+		}
+	}
+
+	if len(remaining) > 0 {
+		c.enqueueProductRetries(remaining)
+	}
+	return maxAttempts
+}
+
+func (c *Client) attemptStartupAndMaybeHeartbeat(ctx context.Context, state *startupRetryState) {
 	now := c.now().UTC()
 	snap := c.takeSnapshot()
 	st := c.evaluateState(snap.ConfigEnabled, snap.Version)
 	if !st.effectiveActive {
+		state.startPending = nil
+		state.hbPending = nil
 		return
 	}
 
-	installID, err := c.store.getOrCreateInstallID(now.Unix())
-	if err != nil || installID == "" {
-		return
+	if state.attempts == 0 {
+		installID, err := c.store.getOrCreateInstallID(now.Unix())
+		if err != nil || installID == "" {
+			return
+		}
+		props := c.buildSnapshotProperties(snap)
+		startPayload := EventPayload{
+			Event:      EventAppStart,
+			DistinctID: installID,
+			UUID:       newEventUUID(),
+			Timestamp:  now.Format(time.RFC3339),
+			Properties: props,
+		}
+		state.startPending = &startPayload
+
+		lastAt := c.store.getLastHeartbeatAt()
+		if lastAt <= 0 || now.Sub(time.Unix(lastAt, 0)) >= c.heartbeatPeriod {
+			hbPayload := EventPayload{
+				Event:      EventHeartbeat,
+				DistinctID: installID,
+				UUID:       newEventUUID(),
+				Timestamp:  now.Format(time.RFC3339),
+				Properties: props,
+			}
+			state.hbPending = &hbPayload
+			state.hbTimestamp = now.Unix()
+		}
 	}
 
-	startPayload := EventPayload{
-		Event:      EventAppStart,
-		DistinctID: installID,
-		UUID:       newEventUUID(),
-		Timestamp:  now.Format(time.RFC3339),
-		Properties: c.buildSnapshotProperties(snap),
+	state.attempts++
+
+	if state.startPending != nil {
+		ok, retryable := c.deliverWithStateResult(ctx, st, *state.startPending)
+		if ok || !retryable || state.attempts >= maxStartupAttempts {
+			state.startPending = nil
+		}
 	}
-	c.deliverWithState(ctx, st, startPayload)
 
 	if ctx.Err() != nil {
 		return
 	}
-	c.maybeSendHeartbeatWithSnapshot(ctx, now, snap, st, installID)
+
+	if state.hbPending != nil {
+		lastAt := c.store.getLastHeartbeatAt()
+		if lastAt > 0 && now.Sub(time.Unix(lastAt, 0)) < c.heartbeatPeriod {
+			state.hbPending = nil
+			return
+		}
+		ok, retryable := c.deliverWithStateResult(ctx, st, *state.hbPending)
+		if ok {
+			_ = c.store.setLastHeartbeatAt(state.hbTimestamp)
+			state.hbPending = nil
+		} else if !retryable || state.attempts >= maxStartupAttempts {
+			state.hbPending = nil
+		}
+	}
 }
 
 func (c *Client) maybeSendHeartbeat(ctx context.Context) {
@@ -792,7 +1034,8 @@ func (c *Client) FlushLLM() {
 	if c == nil || c.llmAgg == nil || !c.llmAgg.hasPending() {
 		return
 	}
-	timeout := c.httpTimeout
+	// Allow enough budget for a proxy timeout plus a single direct fallback attempt.
+	timeout := c.httpTimeout * 2
 	if timeout < c.shutdownFlushTimeout {
 		timeout = c.shutdownFlushTimeout
 	}
@@ -805,8 +1048,8 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 	if c == nil || c.llmAgg == nil {
 		return
 	}
-	usageEntries, errorEntries := c.llmAgg.drain()
-	if len(usageEntries) == 0 && len(errorEntries) == 0 {
+	usageEntries, errorEntries, pendingRetries := c.llmAgg.drain()
+	if len(usageEntries) == 0 && len(errorEntries) == 0 && len(pendingRetries) == 0 {
 		return
 	}
 
@@ -816,31 +1059,46 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 	if !st.effectiveActive {
 		return
 	}
-	installID, err := c.store.getOrCreateInstallID(now.Unix())
-	if err != nil || installID == "" {
-		return
+
+	var installID string
+	if len(usageEntries) > 0 || len(errorEntries) > 0 {
+		var err error
+		installID, err = c.store.getOrCreateInstallID(now.Unix())
+		if err != nil || installID == "" {
+			usageEntries = nil
+			errorEntries = nil
+			if len(pendingRetries) == 0 {
+				return
+			}
+		}
 	}
 
 	ts := now.Format(time.RFC3339)
 
 	type flushJob struct {
 		payload  EventPayload
-		isError  bool
-		usageIdx int
-		errorIdx int
+		attempts int
 	}
-	usageJobs := make([]flushJob, 0, len(usageEntries))
+	usageJobs := make([]flushJob, 0, len(usageEntries)+len(pendingRetries))
 	errorJobs := make([]flushJob, 0, len(errorEntries))
 
-	for idx, entry := range usageEntries {
+	// Replay failed immutable payloads first with their original uuid, timestamp,
+	// distinct_id, and window properties intact.
+	for _, r := range pendingRetries {
+		job := flushJob{
+			payload:  r.payload,
+			attempts: r.attempts,
+		}
+		if r.payload.Event == EventLLMError {
+			errorJobs = append(errorJobs, job)
+		} else {
+			usageJobs = append(usageJobs, job)
+		}
+	}
+
+	for _, entry := range usageEntries {
 		k := entry.key
 		b := entry.bucket
-		if b.flushUUID == "" {
-			// First flush attempt for this bucket: assign the dedupe uuid and
-			// write it back so a requeue after a failed delivery reuses it.
-			b.flushUUID = newEventUUID()
-			usageEntries[idx].bucket.flushUUID = b.flushUUID
-		}
 		props := c.buildBaseProperties(snap)
 		if k.ProviderName != "" {
 			props["provider_name"] = k.ProviderName
@@ -887,23 +1145,16 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 			payload: EventPayload{
 				Event:      EventLLMRequest,
 				DistinctID: installID,
-				UUID:       b.flushUUID,
+				UUID:       newEventUUID(),
 				Timestamp:  ts,
 				Properties: SanitizeProperties(EventLLMRequest, props),
 			},
-			usageIdx: idx,
 		})
 	}
 
-	for idx, entry := range errorEntries {
+	for _, entry := range errorEntries {
 		k := entry.key
 		b := entry.bucket
-		if b.flushUUID == "" {
-			// First flush attempt for this bucket: assign the dedupe uuid and
-			// write it back so a requeue after a failed delivery reuses it.
-			b.flushUUID = newEventUUID()
-			errorEntries[idx].bucket.flushUUID = b.flushUUID
-		}
 		props := c.buildBaseProperties(snap)
 		if k.ProviderName != "" {
 			props["provider_name"] = k.ProviderName
@@ -932,29 +1183,47 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 			payload: EventPayload{
 				Event:      EventLLMError,
 				DistinctID: installID,
-				UUID:       b.flushUUID,
+				UUID:       newEventUUID(),
 				Timestamp:  ts,
 				Properties: SanitizeProperties(EventLLMError, props),
 			},
-			isError:  true,
-			errorIdx: idx,
 		})
 	}
 
-	deliveredUsage := make([]bool, len(usageEntries))
-	deliveredError := make([]bool, len(errorEntries))
+	var failedRetries []retryEvent
 
 	runPhase := func(phaseJobs []flushJob) {
-		if len(phaseJobs) == 0 || ctx.Err() != nil {
+		if len(phaseJobs) == 0 {
 			return
 		}
+		if ctx.Err() != nil {
+			if requeueOnFailure {
+				for _, j := range phaseJobs {
+					if j.attempts < maxFlushAttempts {
+						failedRetries = append(failedRetries, retryEvent{
+							payload:  j.payload,
+							attempts: j.attempts,
+						})
+					}
+				}
+			}
+			return
+		}
+
+		delivered := make([]bool, len(phaseJobs))
+		attempted := make([]bool, len(phaseJobs))
+		nonRetryable := make([]bool, len(phaseJobs))
 		workers := llmFlushConcurrency
 		if len(phaseJobs) < workers {
 			workers = len(phaseJobs)
 		}
-		jobCh := make(chan flushJob, len(phaseJobs))
-		for _, j := range phaseJobs {
-			jobCh <- j
+		type indexedJob struct {
+			idx int
+			job flushJob
+		}
+		jobCh := make(chan indexedJob, len(phaseJobs))
+		for i, j := range phaseJobs {
+			jobCh <- indexedJob{idx: i, job: j}
 		}
 		close(jobCh)
 
@@ -963,41 +1232,46 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 		for i := 0; i < workers; i++ {
 			go func() {
 				defer wg.Done()
-				for j := range jobCh {
+				for item := range jobCh {
 					if ctx.Err() != nil {
 						continue
 					}
-					if c.deliverWithState(ctx, st, j.payload) {
-						if j.isError {
-							deliveredError[j.errorIdx] = true
-						} else {
-							deliveredUsage[j.usageIdx] = true
-						}
+					attempted[item.idx] = true
+					ok, retryable := c.deliverWithStateResult(ctx, st, item.job.payload)
+					if ok {
+						delivered[item.idx] = true
+					} else if !retryable {
+						nonRetryable[item.idx] = true
 					}
 				}
 			}()
 		}
 		wg.Wait()
+
+		if requeueOnFailure {
+			for i, j := range phaseJobs {
+				if delivered[i] || nonRetryable[i] {
+					continue
+				}
+				nextAttempts := j.attempts
+				if attempted[i] {
+					nextAttempts++
+				}
+				if nextAttempts < maxFlushAttempts {
+					failedRetries = append(failedRetries, retryEvent{
+						payload:  j.payload,
+						attempts: nextAttempts,
+					})
+				}
+			}
+		}
 	}
 
 	runPhase(usageJobs)
 	runPhase(errorJobs)
 
-	if requeueOnFailure {
-		var failedUsage []drainedUsageEntry
-		for i, ok := range deliveredUsage {
-			if !ok {
-				failedUsage = append(failedUsage, usageEntries[i])
-			}
-		}
-		var failedError []drainedErrorEntry
-		for i, ok := range deliveredError {
-			if !ok {
-				failedError = append(failedError, errorEntries[i])
-			}
-		}
-		c.llmAgg.requeueUsage(failedUsage)
-		c.llmAgg.requeueError(failedError)
+	if requeueOnFailure && len(failedRetries) > 0 {
+		c.llmAgg.requeueRetries(failedRetries)
 	}
 }
 
@@ -1042,13 +1316,19 @@ func (c *Client) enqueueEvent(event string, extra map[string]interface{}) {
 	}
 }
 
-func (c *Client) deliverEvent(ctx context.Context, payload EventPayload) bool {
+func (c *Client) deliverEventResult(ctx context.Context, payload EventPayload) (ok bool, retryable bool) {
 	snap := c.takeLiteSnapshot()
 	st := c.evaluateState(snap.ConfigEnabled, snap.Version)
 	if !st.effectiveActive {
-		return true
+		return true, false
 	}
-	return c.deliverWithState(ctx, st, payload)
+	return c.deliverWithStateResult(ctx, st, payload)
+}
+
+func isRetryableHTTPStatus(statusCode int) bool {
+	return statusCode == http.StatusRequestTimeout ||
+		statusCode == http.StatusTooManyRequests ||
+		statusCode >= http.StatusInternalServerError
 }
 
 func isRunningUnderGoTest() bool {
@@ -1096,32 +1376,34 @@ func (c *Client) directHTTPClient() *http.Client {
 }
 
 func (c *Client) deliverWithState(ctx context.Context, st effectiveState, payload EventPayload) bool {
+	ok, _ := c.deliverWithStateResult(ctx, st, payload)
+	return ok
+}
+
+func (c *Client) deliverWithStateResult(ctx context.Context, st effectiveState, payload EventPayload) (ok bool, retryable bool) {
 	if !st.effectiveActive || !IsAllowedEvent(payload.Event) || !IsValidUUID(payload.DistinctID) {
-		return false
+		return false, false
 	}
 	payload.Properties = SanitizeProperties(payload.Event, payload.Properties)
 
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return false
+		return false, false
 	}
 
 	if st.debugMode {
 		c.debugLog("[Telemetry][DEBUG] %s", string(body))
-		return true
+		return true, false
 	}
 
 	if !st.endpointConfigured || st.postURL == "" {
-		return false
+		return false, false
 	}
 
 	// Hard test isolation guard: go test must never emit live traffic to non-loopback hosts.
 	if isRunningUnderGoTest() && !isLoopbackURL(st.postURL) {
-		return false
+		return false, false
 	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, c.httpTimeout)
-	defer cancel()
 
 	uaVersion := c.getVersion()
 	if pv, ok := payload.Properties["version"].(string); ok && pv != "" {
@@ -1138,13 +1420,34 @@ func (c *Client) deliverWithState(ctx context.Context, st effectiveState, payloa
 		return req, nil
 	}
 
+	attemptTimeout := c.httpTimeout
+	usingProxy := false
+	if probeReq, probeErr := buildReq(ctx); probeErr == nil {
+		usingProxy = usesConfiguredProxy(c.httpClient.Transport, probeReq)
+	}
+	if usingProxy {
+		// When the parent context has a tight deadline (such as Close()'s 3s shutdown flush),
+		// cap the proxied attempt to half the remaining budget so a hanging proxy still
+		// leaves room for the single direct fallback attempt.
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+			if remaining := time.Until(deadline); remaining > 0 && remaining <= attemptTimeout {
+				if half := remaining / 2; half >= 50*time.Millisecond {
+					attemptTimeout = half
+				}
+			}
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+
 	req, err := buildReq(reqCtx)
 	if err != nil {
-		return false
+		return false, false
 	}
 
 	resp, err := c.httpClient.Do(req)
-	if err != nil && ctx.Err() == nil && usesConfiguredProxy(c.httpClient.Transport, req) {
+	if err != nil && ctx.Err() == nil && usingProxy {
 		// If a configured/system proxy is unreachable or timed out while the parent
 		// context is still active, fall back once to a direct connection.
 		directCtx, directCancel := context.WithTimeout(ctx, c.httpTimeout)
@@ -1154,10 +1457,13 @@ func (c *Client) deliverWithState(ctx context.Context, st effectiveState, payloa
 		}
 	}
 	if err != nil {
-		return false
+		return false, true
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return true, false
+	}
+	return false, isRetryableHTTPStatus(resp.StatusCode)
 }

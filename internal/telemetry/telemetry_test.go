@@ -2256,7 +2256,7 @@ func TestTelemetryFlushLLMRequeuesFailedBucketsAndRetries(t *testing.T) {
 	}
 }
 
-func TestTelemetryFlushLLMRetryReusesEventUUID(t *testing.T) {
+func TestTelemetryFlushLLMRetryReusesEventUUIDAndTimestamp(t *testing.T) {
 	clearTelemetryEnv(t)
 	var failFirst atomic.Bool
 	failFirst.Store(true)
@@ -2281,6 +2281,274 @@ func TestTelemetryFlushLLMRetryReusesEventUUID(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// Advance clock across UTC midnight between first flush and retry so we verify
+	// timestamp and window_seconds stay frozen (required for PostHog/ClickHouse dedupe).
+	clockMu := sync.Mutex{}
+	now := time.Date(2026, 12, 8, 23, 53, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(next time.Time) {
+		clockMu.Lock()
+		now = next
+		clockMu.Unlock()
+	}
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		Now:            getNow,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName:  "GCP",
+		ProviderType:  "gcp",
+		Model:         "gemini-2.5-flash",
+		Protocol:      ProtocolOpenAIChat,
+		Success:       false,
+		StatusCode:    429,
+		ErrorCategory: ErrorCategoryRateLimit429,
+		ErrorCode:     "rate_limit_exceeded",
+		DurationMs:    400,
+	})
+
+	// First flush at 23:58Z fails with HTTP 503 for both usage and error events.
+	setNow(time.Date(2026, 12, 8, 23, 58, 0, 0, time.UTC))
+	c.FlushLLM()
+
+	// Retry at 00:03Z the next UTC day must replay exact immutable payloads.
+	setNow(time.Date(2026, 12, 9, 0, 3, 0, 0, time.UTC))
+	failFirst.Store(false)
+	c.FlushLLM()
+	c.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attempts) != 4 {
+		t.Fatalf("expected 4 delivery attempts (2 usage + 2 error), got %d (%+v)", len(attempts), attempts)
+	}
+	byEvent := map[string][]EventPayload{}
+	for _, p := range attempts {
+		byEvent[p.Event] = append(byEvent[p.Event], p)
+	}
+	for _, evName := range []string{EventLLMRequest, EventLLMError} {
+		evs := byEvent[evName]
+		if len(evs) != 2 {
+			t.Fatalf("expected 2 attempts for %s, got %d (%+v)", evName, len(evs), evs)
+		}
+		first, second := evs[0], evs[1]
+		if first.UUID == "" || !IsValidUUID(first.UUID) {
+			t.Fatalf("%s first attempt carries no valid uuid: %q", evName, first.UUID)
+		}
+		if second.UUID != first.UUID {
+			t.Fatalf("%s retry must reuse uuid %q, got %q", evName, first.UUID, second.UUID)
+		}
+		if second.Timestamp != first.Timestamp || first.Timestamp != "2026-12-08T23:58:00Z" {
+			t.Fatalf("%s retry must preserve original timestamp 2026-12-08T23:58:00Z, got first=%q second=%q", evName, first.Timestamp, second.Timestamp)
+		}
+		if second.Properties["window_seconds"] != float64(300) || first.Properties["window_seconds"] != float64(300) {
+			t.Fatalf("%s retry must preserve window_seconds=300, got first=%v second=%v", evName, first.Properties["window_seconds"], second.Properties["window_seconds"])
+		}
+	}
+}
+
+func TestTelemetryFlushLLMNewTrafficAfterFailureGetsFreshUUID(t *testing.T) {
+	clearTelemetryEnv(t)
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+
+	var (
+		mu       sync.Mutex
+		attempts []EventPayload
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p EventPayload
+		if json.Unmarshal(body, &p) == nil {
+			mu.Lock()
+			attempts = append(attempts, p)
+			mu.Unlock()
+		}
+		if failFirst.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	clockMu := sync.Mutex{}
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(next time.Time) {
+		clockMu.Lock()
+		now = next
+		clockMu.Unlock()
+	}
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		Now:            getNow,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+
+	// Window 1: 2 requests (1 ok + 1 error) on the same (provider, model, protocol) key.
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "GCP",
+		ProviderType: "gcp",
+		Model:        "gemini-2.5-flash",
+		Protocol:     ProtocolOpenAIChat,
+		Success:      true,
+		StatusCode:   200,
+		InputTokens:  100,
+		OutputTokens: 50,
+		DurationMs:   300,
+	})
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName:  "GCP",
+		ProviderType:  "gcp",
+		Model:         "gemini-2.5-flash",
+		Protocol:      ProtocolOpenAIChat,
+		Success:       false,
+		StatusCode:    503,
+		ErrorCategory: ErrorCategoryUpstream5xx,
+		ErrorCode:     "http_503",
+		DurationMs:    200,
+	})
+
+	// Flush 1 fails locally (simulating a local timeout after server already ingested Window 1).
+	setNow(time.Date(2026, 12, 8, 10, 5, 0, 0, time.UTC))
+	c.FlushLLM()
+
+	// Window 2: 3 brand-new requests arrive on the EXACT SAME key before retry.
+	setNow(time.Date(2026, 12, 8, 10, 6, 0, 0, time.UTC))
+	for i := 0; i < 3; i++ {
+		c.TrackLLMRequest(LLMRequestEvent{
+			ProviderName: "GCP",
+			ProviderType: "gcp",
+			Model:        "gemini-2.5-flash",
+			Protocol:     ProtocolOpenAIChat,
+			Success:      true,
+			StatusCode:   200,
+			InputTokens:  200,
+			OutputTokens: 100,
+			DurationMs:   500,
+		})
+	}
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName:  "GCP",
+		ProviderType:  "gcp",
+		Model:         "gemini-2.5-flash",
+		Protocol:      ProtocolOpenAIChat,
+		Success:       false,
+		StatusCode:    503,
+		ErrorCategory: ErrorCategoryUpstream5xx,
+		ErrorCode:     "http_503",
+		DurationMs:    250,
+	})
+
+	// Flush 2 succeeds: Window 1 must retry unchanged with its original UUID,
+	// while Window 2 must be emitted as a separate event with a brand-new UUID
+	// so server-side dedupe of Window 1 never drops Window 2.
+	setNow(time.Date(2026, 12, 8, 10, 10, 0, 0, time.UTC))
+	failFirst.Store(false)
+	c.FlushLLM()
+	c.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attempts) != 6 {
+		t.Fatalf("expected 6 payloads (2 from flush 1 + 4 from flush 2), got %d (%+v)", len(attempts), attempts)
+	}
+
+	var firstUsage, firstErr EventPayload
+	for _, p := range attempts[:2] {
+		if p.Event == EventLLMRequest {
+			firstUsage = p
+		} else if p.Event == EventLLMError {
+			firstErr = p
+		}
+	}
+	if firstUsage.UUID == "" || firstErr.UUID == "" {
+		t.Fatalf("flush 1 missing usage or error event: %+v", attempts[:2])
+	}
+
+	var retriedUsage, freshUsage, retriedErr, freshErr *EventPayload
+	for i := range attempts[2:] {
+		p := &attempts[2+i]
+		switch p.Event {
+		case EventLLMRequest:
+			if p.UUID == firstUsage.UUID {
+				retriedUsage = p
+			} else {
+				freshUsage = p
+			}
+		case EventLLMError:
+			if p.UUID == firstErr.UUID {
+				retriedErr = p
+			} else {
+				freshErr = p
+			}
+		}
+	}
+	if retriedUsage == nil || freshUsage == nil {
+		t.Fatalf("expected separate retried and fresh usage payloads, got %+v", attempts[2:])
+	}
+	if retriedUsage.Properties["request_count"] != float64(2) || retriedUsage.Timestamp != "2026-12-08T10:05:00Z" {
+		t.Fatalf("retried usage payload mutated: %+v", retriedUsage)
+	}
+	if !IsValidUUID(freshUsage.UUID) || freshUsage.UUID == firstUsage.UUID {
+		t.Fatalf("fresh usage payload must have distinct valid uuid, first=%q fresh=%q", firstUsage.UUID, freshUsage.UUID)
+	}
+	if freshUsage.Properties["request_count"] != float64(4) || freshUsage.Timestamp != "2026-12-08T10:10:00Z" {
+		t.Fatalf("unexpected fresh usage payload: %+v", freshUsage)
+	}
+
+	if retriedErr == nil || freshErr == nil {
+		t.Fatalf("expected separate retried and fresh error payloads, got %+v", attempts[2:])
+	}
+	if retriedErr.Properties["error_count"] != float64(1) || retriedErr.Timestamp != "2026-12-08T10:05:00Z" {
+		t.Fatalf("retried error payload mutated: %+v", retriedErr)
+	}
+	if !IsValidUUID(freshErr.UUID) || freshErr.UUID == firstErr.UUID {
+		t.Fatalf("fresh error payload must have distinct valid uuid, first=%q fresh=%q", firstErr.UUID, freshErr.UUID)
+	}
+	if freshErr.Properties["error_count"] != float64(1) || freshErr.Timestamp != "2026-12-08T10:10:00Z" {
+		t.Fatalf("unexpected fresh error payload: %+v", freshErr)
+	}
+}
+
+func TestTelemetryFlushLLMMaxAttemptsAndBoundedRetryQueue(t *testing.T) {
+	clearTelemetryEnv(t)
+	var attemptCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attemptCount.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
 	c := New(Options{
 		DB:             openTestDB(t),
 		Endpoint:       srv.URL,
@@ -2301,65 +2569,114 @@ func TestTelemetryFlushLLMRetryReusesEventUUID(t *testing.T) {
 		Protocol:     ProtocolOpenAIChat,
 		Success:      true,
 		StatusCode:   200,
-		InputTokens:  100,
-		OutputTokens: 50,
-		DurationMs:   400,
+		DurationMs:   100,
 	})
 
-	// First flush fails with HTTP 503; the retry must reuse the same event
-	// uuid so ingestion can deduplicate a delivery that actually arrived.
-	c.FlushLLM()
-	failFirst.Store(false)
-	c.FlushLLM()
+	// maxFlushAttempts == 3 -> exactly 3 total attempts, then dropped.
+	c.FlushLLM() // attempt 1 -> requeued (attempts=1)
+	if !c.llmAgg.hasPending() {
+		t.Fatal("expected pending retry after attempt 1")
+	}
+	c.FlushLLM() // attempt 2 -> requeued (attempts=2)
+	if !c.llmAgg.hasPending() {
+		t.Fatal("expected pending retry after attempt 2")
+	}
+	c.FlushLLM() // attempt 3 -> dropped (attempts=3 >= maxFlushAttempts)
+	if c.llmAgg.hasPending() {
+		t.Fatal("expected failed event to be dropped after 3 total attempts")
+	}
+	c.FlushLLM() // no-op
 	c.Close()
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(attempts) != 2 {
-		t.Fatalf("expected 2 delivery attempts, got %d (%+v)", len(attempts), attempts)
+	if got := attemptCount.Load(); got != maxFlushAttempts {
+		t.Fatalf("expected exactly %d total delivery attempts, got %d", maxFlushAttempts, got)
 	}
-	first, second := attempts[0], attempts[1]
-	if first.Event != EventLLMRequest || second.Event != EventLLMRequest {
-		t.Fatalf("unexpected events: %q, %q", first.Event, second.Event)
+
+	// Verify requeueRetries strictly caps memory at maxPendingRetryPayloads, dropping oldest first.
+	agg := newLLMAggregator()
+	var batch []retryEvent
+	for i := 0; i < maxPendingRetryPayloads+25; i++ {
+		batch = append(batch, retryEvent{
+			payload: EventPayload{
+				Event: EventLLMRequest,
+				UUID:  fmt.Sprintf("00000000-0000-4000-8000-%012d", i),
+			},
+			attempts: 1,
+		})
 	}
-	if first.UUID == "" || !IsValidUUID(first.UUID) {
-		t.Fatalf("first attempt carries no valid uuid: %q", first.UUID)
+	agg.requeueRetries(batch)
+	_, _, drained := agg.drain()
+	if len(drained) != maxPendingRetryPayloads {
+		t.Fatalf("expected retry queue capped at %d, got %d", maxPendingRetryPayloads, len(drained))
 	}
-	if second.UUID != first.UUID {
-		t.Fatalf("retry must reuse uuid %q, got %q", first.UUID, second.UUID)
+	wantFirst := fmt.Sprintf("00000000-0000-4000-8000-%012d", 25)
+	if drained[0].payload.UUID != wantFirst {
+		t.Fatalf("expected oldest retries dropped first (first=%q), got %q", wantFirst, drained[0].payload.UUID)
 	}
 }
 
-func TestLLMAggregatorMergePreservesFlushUUID(t *testing.T) {
-	const uuidA = "11111111-1111-4111-8111-111111111111"
-	const uuidB = "22222222-2222-4222-8222-222222222222"
+func TestTelemetryFlushLLMProxyTimeoutFallsBackToDirect(t *testing.T) {
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
 
-	// A bucket without a uuid adopts the requeued bucket's uuid.
-	dst := &llmUsageBucket{requestCount: 3}
-	mergeUsageBucket(dst, &llmUsageBucket{requestCount: 2, flushUUID: uuidA})
-	if dst.flushUUID != uuidA {
-		t.Fatalf("usage merge should adopt src uuid, got %q", dst.flushUUID)
+	// Start a proxy listener that accepts connections and stalls longer than HTTPTimeout.
+	hangLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen hanging proxy: %v", err)
 	}
-	// A bucket that already has a uuid keeps its own.
-	mergeUsageBucket(dst, &llmUsageBucket{requestCount: 1, flushUUID: uuidB})
-	if dst.flushUUID != uuidA {
-		t.Fatalf("usage merge must keep existing uuid %q, got %q", uuidA, dst.flushUUID)
-	}
-	if dst.requestCount != 6 {
-		t.Fatalf("usage merge lost counts: %d", dst.requestCount)
+	defer hangLn.Close()
+	hangDone := make(chan struct{})
+	defer close(hangDone)
+	go func() {
+		for {
+			conn, err := hangLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(cn net.Conn) {
+				defer cn.Close()
+				<-hangDone
+			}(conn)
+		}
+	}()
+
+	proxyURL, _ := url.Parse("http://" + hangLn.Addr().String())
+	proxiedClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		},
 	}
 
-	errDst := &llmErrorBucket{errorCount: 2}
-	mergeErrorBucket(errDst, &llmErrorBucket{errorCount: 1, flushUUID: uuidA})
-	if errDst.flushUUID != uuidA {
-		t.Fatalf("error merge should adopt src uuid, got %q", errDst.flushUUID)
-	}
-	mergeErrorBucket(errDst, &llmErrorBucket{errorCount: 1, flushUUID: uuidB})
-	if errDst.flushUUID != uuidA {
-		t.Fatalf("error merge must keep existing uuid %q, got %q", uuidA, errDst.flushUUID)
-	}
-	if errDst.errorCount != 4 {
-		t.Fatalf("error merge lost counts: %d", errDst.errorCount)
+	c := New(Options{
+		DB:             openTestDB(t),
+		HTTPClient:     proxiedClient,
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		HTTPTimeout:    150 * time.Millisecond,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "GCP",
+		ProviderType: "gcp",
+		Model:        "gemini-2.5-flash",
+		Protocol:     ProtocolOpenAIChat,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   120,
+	})
+
+	c.FlushLLM()
+	c.Close()
+
+	evs := waitForEventCount(t, ch, 1, 2*time.Second)
+	if evs[0].Payload.Event != EventLLMRequest {
+		t.Fatalf("expected FlushLLM direct fallback to deliver %s, got %+v", EventLLMRequest, evs[0].Payload)
 	}
 }
 
@@ -2392,5 +2709,354 @@ func TestTelemetryCloseDrainsQueuedProductEvents(t *testing.T) {
 	}
 	if !actions["connect"] || !actions["catalog_restore"] {
 		t.Fatalf("expected Close() to drain both queued events, got actions=%+v", actions)
+	}
+}
+
+func TestTelemetryStartupRetriesBoundedAndReusesUUID(t *testing.T) {
+	clearTelemetryEnv(t)
+
+	// Subtest 1: transient 503 on first startup attempt -> retried with identical UUID & Timestamp.
+	t.Run("recovers_on_retry_with_same_uuid", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			attempts []EventPayload
+			failMode atomic.Bool
+		)
+		failMode.Store(true)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var p EventPayload
+			if json.Unmarshal(body, &p) == nil {
+				mu.Lock()
+				attempts = append(attempts, p)
+				seen := len(attempts)
+				mu.Unlock()
+				// Fail the initial pair (app_start + heartbeat), then recover.
+				if failMode.Load() {
+					if seen >= 2 {
+						failMode.Store(false)
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			DB:                openTestDB(t),
+			Endpoint:          srv.URL,
+			Version:           "0.2.0",
+			AppMode:           "desktop",
+			StartupDelay:      -1,
+			StartupRetryDelay: 25 * time.Millisecond,
+			HeartbeatCheck:    1 * time.Hour,
+			LLMFlushPeriod:    1 * time.Hour,
+			SnapshotFn: func() Snapshot {
+				return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+			},
+		})
+		c.Start(context.Background())
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			n := len(attempts)
+			mu.Unlock()
+			if n >= 4 {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		c.Close()
+
+		mu.Lock()
+		defer mu.Unlock()
+		byEvent := map[string][]EventPayload{}
+		for _, p := range attempts {
+			byEvent[p.Event] = append(byEvent[p.Event], p)
+		}
+		for _, evName := range []string{EventAppStart, EventHeartbeat} {
+			evs := byEvent[evName]
+			if len(evs) != 2 {
+				t.Fatalf("expected 2 attempts for %s, got %d (%+v)", evName, len(evs), evs)
+			}
+			if !IsValidUUID(evs[0].UUID) || evs[1].UUID != evs[0].UUID {
+				t.Fatalf("%s retry must reuse uuid %q, got %q", evName, evs[0].UUID, evs[1].UUID)
+			}
+			if evs[1].Timestamp != evs[0].Timestamp {
+				t.Fatalf("%s retry must preserve timestamp %q, got %q", evName, evs[0].Timestamp, evs[1].Timestamp)
+			}
+		}
+	})
+
+	// Subtest 2: persistent 503 stops strictly after maxStartupAttempts (3) total attempts.
+	t.Run("stops_after_max_attempts", func(t *testing.T) {
+		var startAttempts, hbAttempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var p EventPayload
+			if json.Unmarshal(body, &p) == nil {
+				switch p.Event {
+				case EventAppStart:
+					startAttempts.Add(1)
+				case EventHeartbeat:
+					hbAttempts.Add(1)
+				}
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			DB:                openTestDB(t),
+			Endpoint:          srv.URL,
+			Version:           "0.2.0",
+			AppMode:           "desktop",
+			StartupDelay:      -1,
+			StartupRetryDelay: 15 * time.Millisecond,
+			HeartbeatCheck:    1 * time.Hour,
+			LLMFlushPeriod:    1 * time.Hour,
+			SnapshotFn: func() Snapshot {
+				return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+			},
+		})
+		c.Start(context.Background())
+
+		// Wait longer than 15ms + 60ms (retry 1 + retry 2) plus margin to ensure retries stop.
+		time.Sleep(220 * time.Millisecond)
+		c.Close()
+
+		if got := startAttempts.Load(); got != maxStartupAttempts {
+			t.Fatalf("expected exactly %d app_start attempts, got %d", maxStartupAttempts, got)
+		}
+		if got := hbAttempts.Load(); got != maxStartupAttempts {
+			t.Fatalf("expected exactly %d heartbeat attempts, got %d", maxStartupAttempts, got)
+		}
+	})
+}
+
+func TestTelemetryProductEventRetriesBoundedAndNonRetryableStops(t *testing.T) {
+	clearTelemetryEnv(t)
+
+	// Subtest 1: 503 on first attempt -> retried with same UUID & Timestamp, succeeds on 2nd attempt.
+	t.Run("recovers_on_retry_with_same_uuid", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			attempts []EventPayload
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var p EventPayload
+			if json.Unmarshal(body, &p) == nil {
+				mu.Lock()
+				attempts = append(attempts, p)
+				n := len(attempts)
+				mu.Unlock()
+				if n == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			DB:                openTestDB(t),
+			Endpoint:          srv.URL,
+			Version:           "0.2.0",
+			AppMode:           "desktop",
+			StartupDelay:      10 * time.Second,
+			ProductRetryDelay: 25 * time.Millisecond,
+			LLMFlushPeriod:    1 * time.Hour,
+			SnapshotFn: func() Snapshot {
+				return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+			},
+		})
+		c.Start(context.Background())
+		c.TrackAgentAction("claude", "connect")
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			n := len(attempts)
+			mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		c.Close()
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(attempts) != 2 {
+			t.Fatalf("expected 2 product event attempts, got %d (%+v)", len(attempts), attempts)
+		}
+		if !IsValidUUID(attempts[0].UUID) || attempts[1].UUID != attempts[0].UUID {
+			t.Fatalf("product retry must reuse uuid %q, got %q", attempts[0].UUID, attempts[1].UUID)
+		}
+		if attempts[1].Timestamp != attempts[0].Timestamp {
+			t.Fatalf("product retry must preserve timestamp %q, got %q", attempts[0].Timestamp, attempts[1].Timestamp)
+		}
+	})
+
+	// Subtest 2: persistent 503 stops after maxProductEventAttempts (3) total attempts.
+	t.Run("stops_after_max_attempts_on_503", func(t *testing.T) {
+		var count atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			count.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			DB:                openTestDB(t),
+			Endpoint:          srv.URL,
+			Version:           "0.2.0",
+			AppMode:           "desktop",
+			StartupDelay:      10 * time.Second,
+			ProductRetryDelay: 20 * time.Millisecond,
+			LLMFlushPeriod:    1 * time.Hour,
+			SnapshotFn: func() Snapshot {
+				return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+			},
+		})
+		c.Start(context.Background())
+		c.TrackCloudSync("sync")
+
+		// Wait past 20ms + 40ms + safety margin to confirm retries stop at 3.
+		time.Sleep(180 * time.Millisecond)
+		c.Close()
+
+		if got := count.Load(); got != maxProductEventAttempts {
+			t.Fatalf("expected exactly %d total product event attempts, got %d", maxProductEventAttempts, got)
+		}
+	})
+
+	// Subtest 3: non-retryable HTTP 400 drops immediately after 1 attempt (for product & LLM).
+	t.Run("non_retryable_400_stops_immediately", func(t *testing.T) {
+		var productCount, llmCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var p EventPayload
+			if json.Unmarshal(body, &p) == nil {
+				if p.Event == EventRouteSaved {
+					productCount.Add(1)
+				} else if p.Event == EventLLMRequest {
+					llmCount.Add(1)
+				}
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			DB:                openTestDB(t),
+			Endpoint:          srv.URL,
+			Version:           "0.2.0",
+			AppMode:           "desktop",
+			StartupDelay:      10 * time.Second,
+			ProductRetryDelay: 20 * time.Millisecond,
+			LLMFlushPeriod:    1 * time.Hour,
+			SnapshotFn: func() Snapshot {
+				return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+			},
+		})
+		c.Start(context.Background())
+		c.TrackRouteSaved("priority", 2)
+		c.TrackLLMRequest(LLMRequestEvent{
+			ProviderName: "GCP",
+			ProviderType: "gcp",
+			Model:        "gemini-2.5-flash",
+			Protocol:     ProtocolOpenAIChat,
+			Success:      true,
+			StatusCode:   200,
+			DurationMs:   100,
+		})
+		c.FlushLLM()
+		if c.llmAgg.hasPending() {
+			t.Fatal("non-retryable HTTP 400 LLM event must not be requeued")
+		}
+		time.Sleep(100 * time.Millisecond)
+		c.Close()
+
+		if got := productCount.Load(); got != 1 {
+			t.Fatalf("expected exactly 1 attempt for non-retryable 400 product event, got %d", got)
+		}
+		if got := llmCount.Load(); got != 1 {
+			t.Fatalf("expected exactly 1 attempt for non-retryable 400 LLM event, got %d", got)
+		}
+	})
+}
+
+func TestTelemetryCloseWithHangingProxyFallsBackToDirect(t *testing.T) {
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
+
+	hangLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen hanging proxy: %v", err)
+	}
+	defer hangLn.Close()
+	hangDone := make(chan struct{})
+	defer close(hangDone)
+	go func() {
+		for {
+			conn, err := hangLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(cn net.Conn) {
+				defer cn.Close()
+				<-hangDone
+			}(conn)
+		}
+	}()
+
+	proxyURL, _ := url.Parse("http://" + hangLn.Addr().String())
+	proxiedClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		},
+	}
+
+	c := New(Options{
+		DB:                   openTestDB(t),
+		HTTPClient:           proxiedClient,
+		Endpoint:             srv.URL,
+		Version:              "0.2.0",
+		AppMode:              "desktop",
+		StartupDelay:         10 * time.Second,
+		LLMFlushPeriod:       1 * time.Hour,
+		HTTPTimeout:          5 * time.Second,
+		ShutdownFlushTimeout: 600 * time.Millisecond,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	// Do not start runLoop so both events must flush during Close() under the 600ms shutdown deadline.
+	c.TrackCloudSync("catalog_restore")
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "GCP",
+		ProviderType: "gcp",
+		Model:        "gemini-2.5-flash",
+		Protocol:     ProtocolOpenAIChat,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   120,
+	})
+	c.Close()
+
+	evs := waitForEventCount(t, ch, 2, 2*time.Second)
+	seen := map[string]bool{}
+	for _, ev := range evs {
+		seen[ev.Payload.Event] = true
+	}
+	if !seen[EventCloudSync] || !seen[EventLLMRequest] {
+		t.Fatalf("expected Close() direct fallback to deliver both product and LLM events, got %+v", seen)
 	}
 }

@@ -41,7 +41,8 @@ type Gateway struct {
 
 // Options configures optional gateway runtime metadata.
 type Options struct {
-	AppMode string // "desktop" or "cli" (defaults to "cli")
+	AppMode      string // "desktop" or "cli" (defaults to "cli")
+	UpgradedFrom string // Previous version replaced during desktop upgrade handoff
 }
 
 func Setup(configPath string) (*Gateway, error) {
@@ -101,6 +102,9 @@ func SetupWithOptions(configPath string, opts Options) (*Gateway, error) {
 	srv := server.NewServer(cfg, smartRouter, nil, httpClient, adapters, resolvedConfigPath)
 	srv.AttachMetrics(metricsMgr)
 	srv.SetAppMode(opts.AppMode)
+	if opts.UpgradedFrom != "" {
+		srv.SetUpgradedFrom(opts.UpgradedFrom)
+	}
 
 	addr := cfg.GetListenAddr()
 	port := cfg.Port

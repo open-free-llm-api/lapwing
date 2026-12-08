@@ -285,6 +285,7 @@ export interface ConfigResponse {
   host_os?: string
   host_arch?: string
   version?: string
+  upgraded_from?: string
 }
 
 export interface GatewayHealthResponse {
@@ -297,6 +298,7 @@ export interface GatewayHealthResponse {
   host_os?: string
   host_arch?: string
   version?: string
+  upgraded_from?: string
   channel?: string
   commit?: string
   build_time?: string
@@ -519,6 +521,7 @@ export interface TelemetryPreview {
   sample_payload: {
     event: string
     distinct_id: string
+    uuid?: string
     timestamp: string
     properties: Record<string, unknown>
   }

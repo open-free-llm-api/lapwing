@@ -37,9 +37,10 @@ type DesktopLocale struct {
 	Quit               string `json:"quit"`
 	ToolTip            string `json:"tooltip"`
 	SettingsMenu       string `json:"settings_menu"`
-	StartupErrorTitle  string `json:"startup_error_title"`
-	StartupSetupFailed string `json:"startup_setup_failed"`
-	StartupBindFailed  string `json:"startup_bind_failed"`
+	StartupErrorTitle    string `json:"startup_error_title"`
+	StartupSetupFailed   string `json:"startup_setup_failed"`
+	StartupBindFailed    string `json:"startup_bind_failed"`
+	StartupUpgradeFailed string `json:"startup_upgrade_failed"`
 }
 
 var desktopLocales = loadDesktopLocales()
@@ -67,9 +68,10 @@ func getDesktopLocale(lang string) DesktopLocale {
 		Quit:               "Quit Lapwing",
 		ToolTip:            "Lapwing is running (%s)",
 		SettingsMenu:       "Settings...",
-		StartupErrorTitle:  "Lapwing Startup Failed",
-		StartupSetupFailed: "Failed to initialize gateway core: %v",
-		StartupBindFailed:  "Failed to bind gateway port %s: %v",
+		StartupErrorTitle:    "Lapwing Startup Failed",
+		StartupSetupFailed:   "Failed to initialize gateway core: %v",
+		StartupBindFailed:    "Failed to bind gateway port %s: %v",
+		StartupUpgradeFailed: "Could not stop the running older Lapwing (v%s). Please quit the older version from the system tray or menu bar, then relaunch Lapwing v%s.",
 	}
 }
 
@@ -157,17 +159,30 @@ func main() {
 		}
 	}
 
+	startupLocale := getDesktopLocale(config.LoadUISettings().Language)
+
 	// Acquire cross-platform single-instance lock so relaunching while minimized to tray
 	// forwards activation to the existing instance via OnSecondInstance.
+	// If a strictly older Lapwing version is currently running (and this is not a deep-link launch),
+	// gracefully stop the older instance first so launching a newly downloaded version seamlessly
+	// upgrades instead of waking the old window and exiting.
 	mygo.App.SetName("Lapwing")
+	upgradedFrom, upgradeErr := gateway.ReclaimOlderDesktopInstance("config.toml", server.Version, os.Args[1:])
+	if upgradeErr != nil {
+		errMsg := fmt.Sprintf(startupLocale.StartupUpgradeFailed, strings.TrimPrefix(upgradedFrom, "v"), strings.TrimPrefix(server.Version, "v"))
+		gateway.ShowDesktopError(startupLocale.StartupErrorTitle, errMsg)
+		log.Printf("[Desktop] failed to replace older Lapwing (%s -> %s): %v", upgradedFrom, server.Version, upgradeErr)
+		os.Exit(1)
+	}
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
 	_ = cloud.RegisterURLScheme()
 
-	startupLocale := getDesktopLocale(config.LoadUISettings().Language)
-
-	gw, err := gateway.SetupWithOptions("config.toml", gateway.Options{AppMode: "desktop"})
+	gw, err := gateway.SetupWithOptions("config.toml", gateway.Options{
+		AppMode:      "desktop",
+		UpgradedFrom: upgradedFrom,
+	})
 	if err != nil {
 		errMsg := fmt.Sprintf(startupLocale.StartupSetupFailed, err)
 		gateway.ShowDesktopError(startupLocale.StartupErrorTitle, errMsg)

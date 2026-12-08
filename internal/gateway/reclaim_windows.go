@@ -85,6 +85,20 @@ func forceKillProcess(pid int) error {
 	return hideWindowCmd(ctx, "taskkill", "/F", "/PID", strconv.Itoa(pid), "/T").Run()
 }
 
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	const processSynchronize = 0x00100000
+	h, err := syscall.OpenProcess(processSynchronize, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	state, err := syscall.WaitForSingleObject(h, 0)
+	return err == nil && state == syscall.WAIT_TIMEOUT
+}
+
 // ShowDesktopError displays a native Windows MessageBox alert on desktop startup failure.
 func ShowDesktopError(title, message string) {
 	user32 := syscall.NewLazyDLL("user32.dll")
