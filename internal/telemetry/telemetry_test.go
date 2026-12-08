@@ -2256,6 +2256,113 @@ func TestTelemetryFlushLLMRequeuesFailedBucketsAndRetries(t *testing.T) {
 	}
 }
 
+func TestTelemetryFlushLLMRetryReusesEventUUID(t *testing.T) {
+	clearTelemetryEnv(t)
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+
+	var (
+		mu       sync.Mutex
+		attempts []EventPayload
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p EventPayload
+		if json.Unmarshal(body, &p) == nil {
+			mu.Lock()
+			attempts = append(attempts, p)
+			mu.Unlock()
+		}
+		if failFirst.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		AppMode:        "desktop",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+
+	c.TrackLLMRequest(LLMRequestEvent{
+		ProviderName: "GCP",
+		ProviderType: "gcp",
+		Model:        "gemini-2.5-flash",
+		Protocol:     ProtocolOpenAIChat,
+		Success:      true,
+		StatusCode:   200,
+		InputTokens:  100,
+		OutputTokens: 50,
+		DurationMs:   400,
+	})
+
+	// First flush fails with HTTP 503; the retry must reuse the same event
+	// uuid so ingestion can deduplicate a delivery that actually arrived.
+	c.FlushLLM()
+	failFirst.Store(false)
+	c.FlushLLM()
+	c.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 delivery attempts, got %d (%+v)", len(attempts), attempts)
+	}
+	first, second := attempts[0], attempts[1]
+	if first.Event != EventLLMRequest || second.Event != EventLLMRequest {
+		t.Fatalf("unexpected events: %q, %q", first.Event, second.Event)
+	}
+	if first.UUID == "" || !IsValidUUID(first.UUID) {
+		t.Fatalf("first attempt carries no valid uuid: %q", first.UUID)
+	}
+	if second.UUID != first.UUID {
+		t.Fatalf("retry must reuse uuid %q, got %q", first.UUID, second.UUID)
+	}
+}
+
+func TestLLMAggregatorMergePreservesFlushUUID(t *testing.T) {
+	const uuidA = "11111111-1111-4111-8111-111111111111"
+	const uuidB = "22222222-2222-4222-8222-222222222222"
+
+	// A bucket without a uuid adopts the requeued bucket's uuid.
+	dst := &llmUsageBucket{requestCount: 3}
+	mergeUsageBucket(dst, &llmUsageBucket{requestCount: 2, flushUUID: uuidA})
+	if dst.flushUUID != uuidA {
+		t.Fatalf("usage merge should adopt src uuid, got %q", dst.flushUUID)
+	}
+	// A bucket that already has a uuid keeps its own.
+	mergeUsageBucket(dst, &llmUsageBucket{requestCount: 1, flushUUID: uuidB})
+	if dst.flushUUID != uuidA {
+		t.Fatalf("usage merge must keep existing uuid %q, got %q", uuidA, dst.flushUUID)
+	}
+	if dst.requestCount != 6 {
+		t.Fatalf("usage merge lost counts: %d", dst.requestCount)
+	}
+
+	errDst := &llmErrorBucket{errorCount: 2}
+	mergeErrorBucket(errDst, &llmErrorBucket{errorCount: 1, flushUUID: uuidA})
+	if errDst.flushUUID != uuidA {
+		t.Fatalf("error merge should adopt src uuid, got %q", errDst.flushUUID)
+	}
+	mergeErrorBucket(errDst, &llmErrorBucket{errorCount: 1, flushUUID: uuidB})
+	if errDst.flushUUID != uuidA {
+		t.Fatalf("error merge must keep existing uuid %q, got %q", uuidA, errDst.flushUUID)
+	}
+	if errDst.errorCount != 4 {
+		t.Fatalf("error merge lost counts: %d", errDst.errorCount)
+	}
+}
+
 func TestTelemetryCloseDrainsQueuedProductEvents(t *testing.T) {
 	clearTelemetryEnv(t)
 	srv, _, _, ch := newMockCollector(t)

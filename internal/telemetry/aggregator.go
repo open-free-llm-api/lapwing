@@ -24,23 +24,26 @@ type llmUsageKey struct {
 }
 
 type llmUsageBucket struct {
-	requestCount    int
-	successCount    int
-	errorCount      int
-	streamCount     int
-	failoverCount   int
-	inputTokens     int64
-	outputTokens    int64
-	cachedTokens    int64
-	totalTokens     int64
+	requestCount         int
+	successCount         int
+	errorCount           int
+	streamCount          int
+	failoverCount        int
+	inputTokens          int64
+	outputTokens         int64
+	cachedTokens         int64
+	totalTokens          int64
 	durationSumMs        int64
 	successDurationSumMs int64
 	ttftSumMs            int64
-	ttftCount       int
-	statusCode      int
-	mixedStatusCode bool
-	windowStartedAt time.Time
-	flushAttempts   int
+	ttftCount            int
+	statusCode           int
+	mixedStatusCode      bool
+	windowStartedAt      time.Time
+	flushAttempts        int
+	// flushUUID is the stable event uuid assigned at first flush attempt and
+	// kept across requeues so ingestion can deduplicate retried deliveries.
+	flushUUID string
 }
 
 type llmErrorKey struct {
@@ -60,6 +63,9 @@ type llmErrorBucket struct {
 	streamCount     int
 	windowStartedAt time.Time
 	flushAttempts   int
+	// flushUUID is the stable event uuid assigned at first flush attempt and
+	// kept across requeues so ingestion can deduplicate retried deliveries.
+	flushUUID string
 }
 
 type drainedUsageEntry struct {
@@ -409,6 +415,9 @@ func mergeUsageBucket(dst, src *llmUsageBucket) {
 		*dst = *src
 		return
 	}
+	if dst.flushUUID == "" {
+		dst.flushUUID = src.flushUUID
+	}
 	dst.requestCount = clampInt(dst.requestCount+src.requestCount, 0, maxAggregateCount)
 	dst.successCount = clampInt(dst.successCount+src.successCount, 0, maxAggregateCount)
 	dst.errorCount = clampInt(dst.errorCount+src.errorCount, 0, maxAggregateCount)
@@ -437,6 +446,9 @@ func mergeErrorBucket(dst, src *llmErrorBucket) {
 	if dst.errorCount == 0 {
 		*dst = *src
 		return
+	}
+	if dst.flushUUID == "" {
+		dst.flushUUID = src.flushUUID
 	}
 	dst.errorCount = clampInt(dst.errorCount+src.errorCount, 0, maxAggregateCount)
 	dst.failoverCount = clampInt(dst.failoverCount+src.failoverCount, 0, maxAggregateCount)

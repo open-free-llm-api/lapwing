@@ -59,10 +59,25 @@ type SnapshotFunc func() Snapshot
 
 // EventPayload is the exact JSON schema sent to POST <endpoint>/v1/events.
 type EventPayload struct {
-	Event      string                 `json:"event"`
-	DistinctID string                 `json:"distinct_id"`
+	Event      string `json:"event"`
+	DistinctID string `json:"distinct_id"`
+	// UUID is the stable per-event identifier (ingestion insert_id). Retries
+	// of the same logical event reuse it so the pipeline can deduplicate
+	// deliveries that timed out locally but were already received.
+	UUID       string                 `json:"uuid,omitempty"`
 	Timestamp  string                 `json:"timestamp"`
 	Properties map[string]interface{} `json:"properties"`
+}
+
+// newEventUUID returns a fresh random UUID for a new logical event, or ""
+// when the entropy source fails (the event is then sent without a dedupe
+// key, matching pre-uuid behavior).
+func newEventUUID() string {
+	id, err := NewUUIDv4()
+	if err != nil {
+		return ""
+	}
+	return id
 }
 
 // Preview is returned by GET /api/telemetry/preview and POST /api/telemetry/reset-id.
@@ -470,6 +485,7 @@ func (c *Client) Preview() Preview {
 	sample := EventPayload{
 		Event:      EventHeartbeat,
 		DistinctID: installID,
+		UUID:       newEventUUID(),
 		Timestamp:  now.Format(time.RFC3339),
 		Properties: c.buildSnapshotProperties(snap),
 	}
@@ -661,6 +677,7 @@ func (c *Client) sendStartupAndMaybeHeartbeat(ctx context.Context) {
 	startPayload := EventPayload{
 		Event:      EventAppStart,
 		DistinctID: installID,
+		UUID:       newEventUUID(),
 		Timestamp:  now.Format(time.RFC3339),
 		Properties: c.buildSnapshotProperties(snap),
 	}
@@ -695,6 +712,7 @@ func (c *Client) maybeSendHeartbeatWithSnapshot(ctx context.Context, now time.Ti
 	hbPayload := EventPayload{
 		Event:      EventHeartbeat,
 		DistinctID: installID,
+		UUID:       newEventUUID(),
 		Timestamp:  now.Format(time.RFC3339),
 		Properties: c.buildSnapshotProperties(snap),
 	}
@@ -817,6 +835,12 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 	for idx, entry := range usageEntries {
 		k := entry.key
 		b := entry.bucket
+		if b.flushUUID == "" {
+			// First flush attempt for this bucket: assign the dedupe uuid and
+			// write it back so a requeue after a failed delivery reuses it.
+			b.flushUUID = newEventUUID()
+			usageEntries[idx].bucket.flushUUID = b.flushUUID
+		}
 		props := c.buildBaseProperties(snap)
 		if k.ProviderName != "" {
 			props["provider_name"] = k.ProviderName
@@ -863,6 +887,7 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 			payload: EventPayload{
 				Event:      EventLLMRequest,
 				DistinctID: installID,
+				UUID:       b.flushUUID,
 				Timestamp:  ts,
 				Properties: SanitizeProperties(EventLLMRequest, props),
 			},
@@ -873,6 +898,12 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 	for idx, entry := range errorEntries {
 		k := entry.key
 		b := entry.bucket
+		if b.flushUUID == "" {
+			// First flush attempt for this bucket: assign the dedupe uuid and
+			// write it back so a requeue after a failed delivery reuses it.
+			b.flushUUID = newEventUUID()
+			errorEntries[idx].bucket.flushUUID = b.flushUUID
+		}
 		props := c.buildBaseProperties(snap)
 		if k.ProviderName != "" {
 			props["provider_name"] = k.ProviderName
@@ -901,6 +932,7 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 			payload: EventPayload{
 				Event:      EventLLMError,
 				DistinctID: installID,
+				UUID:       b.flushUUID,
 				Timestamp:  ts,
 				Properties: SanitizeProperties(EventLLMError, props),
 			},
@@ -996,6 +1028,7 @@ func (c *Client) enqueueEvent(event string, extra map[string]interface{}) {
 	payload := EventPayload{
 		Event:      event,
 		DistinctID: installID,
+		UUID:       newEventUUID(),
 		Timestamp:  now.Format(time.RFC3339),
 		Properties: SanitizeProperties(event, props),
 	}
