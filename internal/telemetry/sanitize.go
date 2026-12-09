@@ -186,12 +186,6 @@ func NormalizeAgentID(raw string) string {
 		return "hermes"
 	case "openclaw", "open-claw":
 		return "openclaw"
-	case "cursor":
-		return "cursor"
-	case "playground":
-		return "playground"
-	case "unknown":
-		return "unknown"
 	default:
 		return ""
 	}
@@ -517,8 +511,13 @@ func SanitizeProperties(event string, in map[string]interface{}) map[string]inte
 			}
 		case "agent":
 			if s, ok := v.(string); ok {
-				if id := NormalizeAgentID(s); id != "" {
-					out[k] = id
+				switch event {
+				case EventAgentAction:
+					if id := NormalizeAgentID(s); id != "" {
+						out[k] = id
+					}
+				case EventLLMRequest, EventLLMError:
+					out[k] = NormalizeClientAgent(s)
 				}
 			}
 		case "action":

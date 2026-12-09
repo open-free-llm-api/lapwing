@@ -1406,3 +1406,188 @@ func TestCloudFunnelTelemetryExternalURLValidationAndLoginCompleteCallback(t *te
 	}
 	_, _ = waitAction("logout")
 }
+
+func TestServerLLMTelemetryAgentAndProviderSourceAttribution(t *testing.T) {
+	evCh := make(chan telemetry.EventPayload, 64)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var ev telemetry.EventPayload
+		_ = json.Unmarshal(body, &ev)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+		evCh <- ev
+	}))
+	defer collector.Close()
+
+	waitEvents := func(want int) []telemetry.EventPayload {
+		t.Helper()
+		out := make([]telemetry.EventPayload, 0, want)
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		for len(out) < want {
+			select {
+			case ev := <-evCh:
+				if ev.Event == telemetry.EventLLMRequest || ev.Event == telemetry.EventLLMError {
+					out = append(out, ev)
+				}
+			case <-timer.C:
+				t.Fatalf("timed out waiting for %d LLM telemetry events; got %d (%+v)", want, len(out), out)
+			}
+		}
+		return out
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/err429") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"rate limited"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"chatcmpl-attr",
+			"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":12,"completion_tokens":5}
+		}`))
+	}))
+	defer upstream.Close()
+
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
+	t.Setenv("GATEWAY_HOME", tmpDir)
+	t.Setenv("GATEWAY_DATA_DIR", tmpDir)
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("LAPWING_TELEMETRY", "")
+	t.Setenv("LAPWING_TELEMETRY_DEBUG", "")
+	t.Setenv("LAPWING_TELEMETRY_ENDPOINT", "")
+	t.Setenv("GATEWAY_ENV", "")
+
+	dbPath := filepath.Join(tmpDir, "gateway.db")
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	cfg := &config.Config{
+		Host:            "127.0.0.1",
+		Port:            "8399",
+		DBPath:          dbPath,
+		DefaultModel:    "curated-model",
+		AutoFallback:    config.BoolPtr(false),
+		ActiveProviders: []string{"curated-prov", "vault-prov", "imported-429", "manual-prov"},
+		Providers: []config.ProviderConfig{
+			{Name: "curated-prov", Type: "openai_compatible", Source: config.SourceFreeLLMCurated, BaseURL: upstream.URL + "/v1", APIKey: "sk-c", Models: []string{"curated-model"}},
+			{Name: "vault-prov", Type: "openai_compatible", Source: config.SourceFreeLLMVault, BaseURL: upstream.URL + "/v1", APIKey: "sk-v", Models: []string{"vault-model"}},
+			{Name: "imported-429", Type: "openai_compatible", Source: config.SourceImported, BaseURL: upstream.URL + "/err429/v1", APIKey: "sk-i", Models: []string{"imported-model"}},
+			{Name: "manual-prov", Type: "openai_compatible", Source: config.SourceManual, BaseURL: upstream.URL + "/v1", APIKey: "sk-m", Models: []string{"manual-model"}},
+		},
+	}
+
+	mgr, err := metrics.InitMetrics(dbPath)
+	if err != nil {
+		t.Fatalf("InitMetrics failed: %v", err)
+	}
+	defer mgr.Close()
+
+	adapters := adapter.NewRegistry()
+	rtr := router.NewRouter(cfg, upstream.Client(), mgr, adapters)
+	srv := NewServer(cfg, rtr, mgr, upstream.Client(), adapters, cfgPath)
+	tc := telemetry.New(telemetry.Options{
+		DB:             mgr.DB(),
+		HTTPClient:     collector.Client(),
+		Endpoint:       collector.URL,
+		AppMode:        "desktop",
+		Version:        "0.2.0",
+		StartupDelay:   10 * time.Second,
+		LLMFlushPeriod: 1 * time.Hour,
+		SnapshotFn:     srv.telemetrySnapshot,
+		LiteSnapshotFn: srv.telemetryLiteSnapshot,
+	})
+	srv.AttachTelemetry(tc)
+	srv.StartTelemetry(context.Background())
+	defer srv.CloseTelemetry()
+
+	handler := srv.Routes()
+	doPost := func(path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. OpenCode via x-opencode-session + Anthropic SDK UA on curated provider
+	wOC := doPost("/v1/messages", `{"model":"curated-model","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`, map[string]string{
+		"User-Agent":         "Anthropic/JS 0.39.0",
+		"x-opencode-session": "ses_oc_1",
+	})
+	if wOC.Code != http.StatusOK {
+		t.Fatalf("opencode request failed: %d %s", wOC.Code, wOC.Body.String())
+	}
+
+	// 2. Cline via X-Title on vault provider
+	wCline := doPost("/v1/chat/completions", `{"model":"vault-model","messages":[{"role":"user","content":"hi"}]}`, map[string]string{
+		"User-Agent":   "OpenAI/JS 4.85.1",
+		"X-Title":      "Cline",
+		"HTTP-Referer": "https://cline.bot",
+	})
+	if wCline.Code != http.StatusOK {
+		t.Fatalf("cline request failed: %d %s", wCline.Code, wCline.Body.String())
+	}
+
+	// 3. Playground on manual provider
+	wPG := doPost("/api/playground/chat", `{"model":"manual-model","messages":[{"role":"user","content":"hi"}]}`, map[string]string{
+		"User-Agent": "Mozilla/5.0 (Macintosh) Safari/537.36",
+	})
+	if wPG.Code != http.StatusOK {
+		t.Fatalf("playground request failed: %d %s", wPG.Code, wPG.Body.String())
+	}
+
+	// 4. Codex 429 error on imported provider -> both llm_request and llm_error carry codex + imported
+	wCodexErr := doPost("/v1/responses", `{"model":"imported-model","input":"hi"}`, map[string]string{
+		"User-Agent": "codex_cli_rs/0.30.0",
+	})
+	if wCodexErr.Code != http.StatusTooManyRequests {
+		t.Fatalf("codex 429 status = %d, want 429", wCodexErr.Code)
+	}
+
+	// 5. Built-in protocol check across all 4 protocols -> every probe must report agent=protocol_check (never codex!)
+	wCheck := doPost("/api/gateway/protocol-check", `{"model":"curated-model"}`, nil)
+	if wCheck.Code != http.StatusOK {
+		t.Fatalf("protocol-check failed: %d %s", wCheck.Code, wCheck.Body.String())
+	}
+
+	tc.FlushLLM()
+	// Expect: opencode (1 req) + cline (1 req) + playground (1 req) + codex (1 req + 1 err) + protocol_check (4 protocols = 4 req) = 9 events
+	evs := waitEvents(9)
+
+	type key struct {
+		event, agent, source, proto string
+	}
+	seen := make(map[key]int, len(evs))
+	for _, ev := range evs {
+		a, _ := ev.Properties["agent"].(string)
+		s, _ := ev.Properties["provider_source"].(string)
+		p, _ := ev.Properties["protocol"].(string)
+		seen[key{ev.Event, a, s, p}]++
+	}
+
+	wants := []key{
+		{telemetry.EventLLMRequest, "opencode", "freellm_curated", telemetry.ProtocolAnthropicMessages},
+		{telemetry.EventLLMRequest, "cline", "freellm_vault", telemetry.ProtocolOpenAIChat},
+		{telemetry.EventLLMRequest, "playground", "manual", telemetry.ProtocolOpenAIChat},
+		{telemetry.EventLLMRequest, "codex", "imported", telemetry.ProtocolOpenAIResponses},
+		{telemetry.EventLLMError, "codex", "imported", telemetry.ProtocolOpenAIResponses},
+		{telemetry.EventLLMRequest, "protocol_check", "freellm_curated", telemetry.ProtocolOpenAIChat},
+		{telemetry.EventLLMRequest, "protocol_check", "freellm_curated", telemetry.ProtocolOpenAIResponses},
+		{telemetry.EventLLMRequest, "protocol_check", "freellm_curated", telemetry.ProtocolAnthropicMessages},
+		{telemetry.EventLLMRequest, "protocol_check", "freellm_curated", telemetry.ProtocolGeminiNative},
+	}
+	for _, w := range wants {
+		if seen[w] != 1 {
+			t.Fatalf("missing expected telemetry event %+v; got map: %+v", w, seen)
+		}
+	}
+}

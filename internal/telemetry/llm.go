@@ -94,15 +94,62 @@ func NormalizeProtocol(raw string) string {
 }
 
 // NormalizeClientAgent maps a gateway-detected client display name (as stored on
-// model.CodexRequest.Client, e.g. "Claude Code", "Codex", "playground") to the
-// canonical telemetry agent enum shared with lapwing_agent_action. Clients that
-// cannot be identified (generic OpenAI/Gemini clients, arbitrary User-Agent
-// tokens) collapse to "unknown" so the agent dimension is always present.
+// model.CodexRequest.Client, e.g. "Claude Code", "Codex", "Cline", "playground")
+// to the canonical telemetry agent enum. Built-in managed agents share the exact
+// IDs used by lapwing_agent_action, while additional recognized clients (Cursor,
+// Playground, Protocol Check, and popular third-party AI tools) map to stable
+// snake_case IDs. Unrecognized clients collapse to "unknown" so the agent
+// dimension is always present without leaking raw User-Agent strings.
 func NormalizeClientAgent(raw string) string {
 	if id := NormalizeAgentID(raw); id != "" {
 		return id
 	}
-	return "unknown"
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "cursor":
+		return "cursor"
+	case "playground":
+		return "playground"
+	case "protocol_check", "lapwing-check", "lapwing_check":
+		return "protocol_check"
+	case "cline":
+		return "cline"
+	case "roo_code", "roo-code", "roo code", "roocode":
+		return "roo_code"
+	case "kilo_code", "kilo-code", "kilo code", "kilocode":
+		return "kilo_code"
+	case "cherry_studio", "cherry-studio", "cherry studio", "cherrystudio":
+		return "cherry_studio"
+	case "zed":
+		return "zed"
+	case "aider":
+		return "aider"
+	case "continue", "continue.dev":
+		return "continue"
+	case "windsurf", "codeium":
+		return "windsurf"
+	case "trae":
+		return "trae"
+	case "gemini_cli", "gemini-cli", "gemini cli", "geminicli":
+		return "gemini_cli"
+	case "qwen_code", "qwen-code", "qwen code", "qwencode":
+		return "qwen_code"
+	case "kimi_code", "kimi-code", "kimi code", "kimi-cli", "kimicli":
+		return "kimi_code"
+	case "goose":
+		return "goose"
+	case "crush":
+		return "crush"
+	case "claude_desktop", "claude-desktop", "claude desktop":
+		return "claude_desktop"
+	case "open_webui", "open-webui", "open webui", "openwebui":
+		return "open_webui"
+	case "lobechat", "lobe-chat", "lobe chat":
+		return "lobechat"
+	case "chatbox":
+		return "chatbox"
+	default:
+		return "unknown"
+	}
 }
 
 // NormalizeErrorCategory maps an error category to the strict 11-value enum.

@@ -235,7 +235,7 @@ func (a *llmAggregator) getOrCreateUsageBucketLocked(key llmUsageKey, now time.T
 		if a.hasUsageOverflow {
 			if b, ok := a.usage[a.usageOverflowKey]; ok {
 				if a.usageOverflowKey != overflowKey {
-					globalKey := llmUsageKey{Model: "other", Protocol: ProtocolUnknown}
+					globalKey := llmUsageKey{Agent: "unknown", Model: "other", Protocol: ProtocolUnknown}
 					if a.usageOverflowKey != globalKey {
 						delete(a.usage, a.usageOverflowKey)
 						if existingGlobal, gok := a.usage[globalKey]; gok {
@@ -250,7 +250,7 @@ func (a *llmAggregator) getOrCreateUsageBucketLocked(key llmUsageKey, now time.T
 				return b
 			}
 		}
-		globalKey := llmUsageKey{Model: "other", Protocol: ProtocolUnknown}
+		globalKey := llmUsageKey{Agent: "unknown", Model: "other", Protocol: ProtocolUnknown}
 		b := &llmUsageBucket{windowStartedAt: now}
 		a.usage[globalKey] = b
 		a.usageOverflowKey = globalKey
@@ -292,6 +292,7 @@ func (a *llmAggregator) getOrCreateErrorBucketLocked(key llmErrorKey, now time.T
 			if b, ok := a.errors[a.errorOverflowKey]; ok {
 				if a.errorOverflowKey != overflowKey {
 					globalKey := llmErrorKey{
+						Agent:         "unknown",
 						Model:         "other",
 						Protocol:      ProtocolUnknown,
 						ErrorCategory: ErrorCategoryUnknown,
@@ -312,6 +313,7 @@ func (a *llmAggregator) getOrCreateErrorBucketLocked(key llmErrorKey, now time.T
 			}
 		}
 		globalKey := llmErrorKey{
+			Agent:         "unknown",
 			Model:         "other",
 			Protocol:      ProtocolUnknown,
 			ErrorCategory: ErrorCategoryUnknown,

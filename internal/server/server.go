@@ -1881,45 +1881,6 @@ func (s *Server) handleAPIChart(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(chart)
 }
 
-func detectClient(r *http.Request, isResponses bool) string {
-	ua := strings.ToLower(r.UserAgent())
-	if strings.Contains(ua, "codex") || r.Header.Get("X-Codex-Version") != "" {
-		return "Codex"
-	}
-	if strings.Contains(ua, "claude") || strings.Contains(ua, "anthropic") {
-		return "Claude Code"
-	}
-	if strings.Contains(ua, "opencode") {
-		return "OpenCode"
-	}
-	if strings.Contains(ua, "openclaw") {
-		return "OpenClaw"
-	}
-	if strings.Contains(ua, "hermes") {
-		return "Hermes Agent"
-	}
-	if strings.Contains(ua, "pi-coding-agent") || strings.HasPrefix(ua, "pi/") {
-		return "Pi"
-	}
-	if strings.Contains(ua, "antigravity") || strings.Contains(ua, "agy") {
-		return "Antigravity CLI"
-	}
-	if strings.Contains(ua, "cursor") {
-		return "Cursor"
-	}
-	if isResponses {
-		return "Codex"
-	}
-	if ua != "" {
-		parts := strings.Split(r.UserAgent(), "/")
-		name := strings.TrimSpace(parts[0])
-		if len(name) > 0 && len(name) <= 20 {
-			return name
-		}
-	}
-	return "OpenAI Client"
-}
-
 func (s *Server) getGatewayURL() string {
 	port := s.listenPort
 	if port == "" {

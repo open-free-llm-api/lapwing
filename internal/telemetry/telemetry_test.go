@@ -1655,6 +1655,9 @@ func TestLLMAggregationHardCap64BucketsAndConcurrency(t *testing.T) {
 				totalReqSum += rc
 				if p["model"] == "other" && rc == 37 {
 					sawGlobalUsageOther = true
+					if p["agent"] != "unknown" {
+						t.Fatalf("expected global usage overflow bucket to carry agent=unknown, got %+v", p)
+					}
 				}
 			case EventLLMError:
 				errCount++
@@ -1662,6 +1665,9 @@ func TestLLMAggregationHardCap64BucketsAndConcurrency(t *testing.T) {
 				totalErrSum += ec
 				if p["model"] == "other" && p["error_code"] == "OTHER" && ec == 37 {
 					sawGlobalErrOther = true
+					if p["agent"] != "unknown" {
+						t.Fatalf("expected global error overflow bucket to carry agent=unknown, got %+v", p)
+					}
 				}
 			}
 		}
@@ -3072,6 +3078,26 @@ func TestNormalizeClientAgent(t *testing.T) {
 		"OpenClaw":        "openclaw",
 		"Cursor":          "cursor",
 		"playground":      "playground",
+		"Lapwing-Check":   "protocol_check",
+		"protocol_check":  "protocol_check",
+		"Cline":           "cline",
+		"Roo Code":        "roo_code",
+		"Kilo Code":       "kilo_code",
+		"Cherry Studio":   "cherry_studio",
+		"Zed":             "zed",
+		"Aider":           "aider",
+		"Continue":        "continue",
+		"Windsurf":        "windsurf",
+		"Trae":            "trae",
+		"Gemini CLI":      "gemini_cli",
+		"Qwen Code":       "qwen_code",
+		"Kimi Code":       "kimi_code",
+		"Goose":           "goose",
+		"Crush":           "crush",
+		"Claude Desktop":  "claude_desktop",
+		"Open WebUI":      "open_webui",
+		"LobeChat":        "lobechat",
+		"Chatbox":         "chatbox",
 		"claude_code":     "claude_code",
 		"OpenAI Client":   "unknown",
 		"Gemini Client":   "unknown",
@@ -3082,6 +3108,87 @@ func TestNormalizeClientAgent(t *testing.T) {
 		if got := NormalizeClientAgent(raw); got != want {
 			t.Errorf("NormalizeClientAgent(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+func TestNormalizeAgentIDStrictBoundaryAndSanitizePropertiesEventScoping(t *testing.T) {
+	// Managed agent allowlist must reject client-only and unknown identifiers.
+	for _, rejected := range []string{"unknown", "playground", "cursor", "cline", "protocol_check", "custom-evil", ""} {
+		if got := NormalizeAgentID(rejected); got != "" {
+			t.Fatalf("NormalizeAgentID(%q) = %q, want empty string", rejected, got)
+		}
+	}
+	for raw, want := range map[string]string{
+		"claude":          "claude_code",
+		"Claude Code":     "claude_code",
+		"codex":           "codex",
+		"opencode":        "opencode",
+		"pi":              "pi",
+		"agy":             "antigravity",
+		"Antigravity CLI": "antigravity",
+		"hermes":          "hermes",
+		"Hermes Agent":    "hermes",
+		"openclaw":        "openclaw",
+	} {
+		if got := NormalizeAgentID(raw); got != want {
+			t.Fatalf("NormalizeAgentID(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	// sanitizeAgentsSlice (used by app_start/heartbeat) must drop non-managed identifiers.
+	gotSlice := sanitizeAgentsSlice([]string{"codex", "unknown", "playground", "cursor", "cline", "agy"})
+	if len(gotSlice) != 2 || gotSlice[0] != "antigravity" || gotSlice[1] != "codex" {
+		t.Fatalf("unexpected sanitizeAgentsSlice result: %v", gotSlice)
+	}
+
+	// SanitizeProperties must scope "agent" by event type.
+	actDropped := SanitizeProperties(EventAgentAction, map[string]interface{}{"agent": "unknown", "action": "connect"})
+	if _, ok := actDropped["agent"]; ok {
+		t.Fatalf("expected EventAgentAction to drop agent=unknown, got %+v", actDropped)
+	}
+	hbDropped := SanitizeProperties(EventHeartbeat, map[string]interface{}{"agent": "codex", "app_mode": "desktop"})
+	if _, ok := hbDropped["agent"]; ok {
+		t.Fatalf("expected EventHeartbeat to drop agent key, got %+v", hbDropped)
+	}
+	llmClean := SanitizeProperties(EventLLMRequest, map[string]interface{}{"agent": "Cline"})
+	if llmClean["agent"] != "cline" {
+		t.Fatalf("expected EventLLMRequest agent=cline, got %+v", llmClean)
+	}
+	errClean := SanitizeProperties(EventLLMError, map[string]interface{}{"agent": "arbitrary-script"})
+	if errClean["agent"] != "unknown" {
+		t.Fatalf("expected EventLLMError unknown agent fallback, got %+v", errClean)
+	}
+
+	// TrackAgentAction must silently drop client-only/unknown agents.
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
+	c := New(Options{
+		DB:           openTestDB(t),
+		Endpoint:     srv.URL,
+		Version:      "0.2.0",
+		AppMode:      "desktop",
+		StartupDelay: 10 * time.Second,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	c.Start(context.Background())
+	defer c.Close()
+
+	c.TrackAgentAction("unknown", "connect")
+	c.TrackAgentAction("playground", "connect")
+	c.TrackAgentAction("cursor", "connect")
+	c.TrackAgentAction("cline", "connect")
+	c.TrackAgentAction("codex", "connect")
+
+	evs := waitForEventCount(t, ch, 1, 2*time.Second)
+	if evs[0].Payload.Properties["agent"] != "codex" {
+		t.Fatalf("expected only codex agent action, got %+v", evs[0].Payload)
+	}
+	select {
+	case extra := <-ch:
+		t.Fatalf("unexpected extra agent action event: %+v", extra.Payload)
+	case <-time.After(60 * time.Millisecond):
 	}
 }
 
