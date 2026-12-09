@@ -949,8 +949,8 @@ func TestLLMSanitizersAndErrorClassification(t *testing.T) {
 	if len(allowedEvents) != 7 {
 		t.Fatalf("expected 7 allowed events, got %d", len(allowedEvents))
 	}
-	if len(allowedPropertyKeys) != 48 {
-		t.Fatalf("expected 48 allowed property keys, got %d", len(allowedPropertyKeys))
+	if len(allowedPropertyKeys) != 49 {
+		t.Fatalf("expected 49 allowed property keys, got %d", len(allowedPropertyKeys))
 	}
 
 	// SanitizeProviderName
@@ -3058,5 +3058,110 @@ func TestTelemetryCloseWithHangingProxyFallsBackToDirect(t *testing.T) {
 	}
 	if !seen[EventCloudSync] || !seen[EventLLMRequest] {
 		t.Fatalf("expected Close() direct fallback to deliver both product and LLM events, got %+v", seen)
+	}
+}
+
+func TestNormalizeClientAgent(t *testing.T) {
+	cases := map[string]string{
+		"Claude Code":     "claude_code",
+		"Codex":           "codex",
+		"OpenCode":        "opencode",
+		"Hermes Agent":    "hermes",
+		"Antigravity CLI": "antigravity",
+		"Pi":              "pi",
+		"OpenClaw":        "openclaw",
+		"Cursor":          "cursor",
+		"playground":      "playground",
+		"claude_code":     "claude_code",
+		"OpenAI Client":   "unknown",
+		"Gemini Client":   "unknown",
+		"":                "unknown",
+		"some-random-ua":  "unknown",
+	}
+	for raw, want := range cases {
+		if got := NormalizeClientAgent(raw); got != want {
+			t.Errorf("NormalizeClientAgent(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestLLMAggregationSplitsByAgentAndProviderSource(t *testing.T) {
+	clearTelemetryEnv(t)
+	srv, _, _, ch := newMockCollector(t)
+	c := New(Options{
+		DB:             openTestDB(t),
+		Endpoint:       srv.URL,
+		Version:        "0.2.0",
+		LLMFlushPeriod: 1 * time.Hour,
+		SnapshotFn: func() Snapshot {
+			return Snapshot{AppMode: "desktop", Version: "0.2.0", Locale: "en", ConfigEnabled: true}
+		},
+	})
+	defer c.Close()
+
+	base := LLMRequestEvent{
+		ProviderName: "NVIDIA",
+		ProviderType: "openai_compatible",
+		Model:        "gpt-oss-120b",
+		Protocol:     ProtocolOpenAIChat,
+		Success:      true,
+		StatusCode:   200,
+		DurationMs:   300,
+	}
+
+	claudeEv := base
+	claudeEv.Agent = "Claude Code"
+	claudeEv.ProviderSource = "freellm_curated"
+	c.TrackLLMRequest(claudeEv)
+	c.TrackLLMRequest(claudeEv)
+
+	codexEv := base
+	codexEv.Agent = "Codex"
+	codexEv.ProviderSource = "manual"
+	c.TrackLLMRequest(codexEv)
+
+	errEv := base
+	errEv.Agent = "Claude Code"
+	errEv.ProviderSource = "freellm_curated"
+	errEv.Success = false
+	errEv.StatusCode = 429
+	errEv.ErrorCategory = ErrorCategoryRateLimit429
+	errEv.ErrorCode = "rate_limit_exceeded"
+	c.TrackLLMRequest(errEv)
+
+	c.FlushLLM()
+	evs := waitForEventCount(t, ch, 3, 2*time.Second)
+
+	usageByAgent := map[string]map[string]interface{}{}
+	var errProps map[string]interface{}
+	for _, ev := range evs {
+		switch ev.Payload.Event {
+		case EventLLMRequest:
+			agent, _ := ev.Payload.Properties["agent"].(string)
+			usageByAgent[agent] = ev.Payload.Properties
+		case EventLLMError:
+			errProps = ev.Payload.Properties
+		}
+	}
+
+	claudeProps, ok := usageByAgent["claude_code"]
+	if !ok {
+		t.Fatalf("expected a claude_code usage event, got agents %v", usageByAgent)
+	}
+	if claudeProps["request_count"] != float64(3) || claudeProps["provider_source"] != "freellm_curated" {
+		t.Fatalf("claude_code usage props wrong: %+v", claudeProps)
+	}
+	codexProps, ok := usageByAgent["codex"]
+	if !ok {
+		t.Fatalf("expected a codex usage event, got agents %v", usageByAgent)
+	}
+	if codexProps["request_count"] != float64(1) || codexProps["provider_source"] != "manual" {
+		t.Fatalf("codex usage props wrong: %+v", codexProps)
+	}
+	if errProps == nil {
+		t.Fatalf("expected an llm_error event, got %+v", evs)
+	}
+	if errProps["agent"] != "claude_code" || errProps["provider_source"] != "freellm_curated" || errProps["error_count"] != float64(1) {
+		t.Fatalf("error props wrong: %+v", errProps)
 	}
 }

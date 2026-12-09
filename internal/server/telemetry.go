@@ -279,18 +279,20 @@ func (s *Server) recordLLMTelemetry(
 
 	// Read only minimal metadata under RLock without deep-cloning the full Config.
 	s.mu.RLock()
-	providerName, providerType, reportedModel, failoverUsed := resolveLLMTelemetryMetadata(s.cfg, req, res, streamProvider, err)
+	providerName, providerType, providerSource, reportedModel, failoverUsed := resolveLLMTelemetryMetadata(s.cfg, req, res, streamProvider, err)
 	s.mu.RUnlock()
 
 	ev := telemetry.LLMRequestEvent{
-		ProviderName: providerName,
-		ProviderType: providerType,
-		Model:        reportedModel,
-		Protocol:     protocol,
-		IsStream:     isStream,
-		DurationMs:   durMs,
-		TTFTMs:       ttftMs,
-		FailoverUsed: failoverUsed,
+		ProviderName:   providerName,
+		ProviderType:   providerType,
+		ProviderSource: providerSource,
+		Agent:          req.Client,
+		Model:          reportedModel,
+		Protocol:       protocol,
+		IsStream:       isStream,
+		DurationMs:     durMs,
+		TTFTMs:         ttftMs,
+		FailoverUsed:   failoverUsed,
 	}
 
 	if err == nil {
@@ -330,7 +332,7 @@ func resolveLLMTelemetryMetadata(
 	res *model.ModelResult,
 	streamProvider string,
 	err error,
-) (providerName, providerType, reportedModel string, failoverUsed bool) {
+) (providerName, providerType, providerSource, reportedModel string, failoverUsed bool) {
 	requestedModel := strings.TrimSpace(req.Model)
 	var customRoute config.RouteConfig
 	isCustomRoute := false
@@ -402,6 +404,7 @@ func resolveLLMTelemetryMetadata(
 				matchedProvider = &cfg.Providers[i]
 				providerName = matchedProvider.Name
 				providerType = telemetry.NormalizeProviderType(matchedProvider.Type)
+				providerSource = matchedProvider.EffectiveSource()
 				break
 			}
 		}
@@ -441,7 +444,7 @@ func resolveLLMTelemetryMetadata(
 		}
 	}
 
-	return providerName, providerType, reportedModel, failoverUsed
+	return providerName, providerType, providerSource, reportedModel, failoverUsed
 }
 
 func resolveCustomRouteTelemetryModel(route config.RouteConfig, matchedProvider *config.ProviderConfig) string {

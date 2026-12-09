@@ -1106,6 +1106,12 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 		if k.ProviderType != "" {
 			props["provider_type"] = k.ProviderType
 		}
+		if k.ProviderSource != "" {
+			props["provider_source"] = k.ProviderSource
+		}
+		if k.Agent != "" {
+			props["agent"] = k.Agent
+		}
 		if k.Model != "" {
 			props["model"] = k.Model
 		}
@@ -1161,6 +1167,12 @@ func (c *Client) flushLLM(ctx context.Context, requeueOnFailure bool) {
 		}
 		if k.ProviderType != "" {
 			props["provider_type"] = k.ProviderType
+		}
+		if k.ProviderSource != "" {
+			props["provider_source"] = k.ProviderSource
+		}
+		if k.Agent != "" {
+			props["agent"] = k.Agent
 		}
 		if k.Model != "" {
 			props["model"] = k.Model

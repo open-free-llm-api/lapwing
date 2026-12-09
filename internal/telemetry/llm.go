@@ -64,22 +64,24 @@ var allowedErrorCategories = map[string]struct{}{
 // LLMRequestEvent describes privacy-safe model usage, latency, and error metadata
 // for a single proxied LLM inference request.
 type LLMRequestEvent struct {
-	ProviderName  string
-	ProviderType  string
-	Model         string
-	Protocol      string
-	IsStream      bool
-	Success       bool
-	StatusCode    int
-	InputTokens   int
-	OutputTokens  int
-	CachedTokens  int
-	TotalTokens   int
-	DurationMs    int64
-	TTFTMs        int64
-	ErrorCategory string
-	ErrorCode     string
-	FailoverUsed  bool
+	ProviderName   string
+	ProviderType   string
+	ProviderSource string
+	Agent          string
+	Model          string
+	Protocol       string
+	IsStream       bool
+	Success        bool
+	StatusCode     int
+	InputTokens    int
+	OutputTokens   int
+	CachedTokens   int
+	TotalTokens    int
+	DurationMs     int64
+	TTFTMs         int64
+	ErrorCategory  string
+	ErrorCode      string
+	FailoverUsed   bool
 }
 
 // NormalizeProtocol maps protocol names to the strict 5-value enum.
@@ -89,6 +91,18 @@ func NormalizeProtocol(raw string) string {
 		return s
 	}
 	return ProtocolUnknown
+}
+
+// NormalizeClientAgent maps a gateway-detected client display name (as stored on
+// model.CodexRequest.Client, e.g. "Claude Code", "Codex", "playground") to the
+// canonical telemetry agent enum shared with lapwing_agent_action. Clients that
+// cannot be identified (generic OpenAI/Gemini clients, arbitrary User-Agent
+// tokens) collapse to "unknown" so the agent dimension is always present.
+func NormalizeClientAgent(raw string) string {
+	if id := NormalizeAgentID(raw); id != "" {
+		return id
+	}
+	return "unknown"
 }
 
 // NormalizeErrorCategory maps an error category to the strict 11-value enum.

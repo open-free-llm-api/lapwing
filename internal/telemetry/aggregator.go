@@ -18,10 +18,12 @@ const (
 )
 
 type llmUsageKey struct {
-	ProviderName string
-	ProviderType string
-	Model        string
-	Protocol     string
+	ProviderName   string
+	ProviderType   string
+	ProviderSource string
+	Agent          string
+	Model          string
+	Protocol       string
 }
 
 type llmUsageBucket struct {
@@ -44,13 +46,15 @@ type llmUsageBucket struct {
 }
 
 type llmErrorKey struct {
-	ProviderName  string
-	ProviderType  string
-	Model         string
-	Protocol      string
-	ErrorCategory string
-	ErrorCode     string
-	StatusCode    int
+	ProviderName   string
+	ProviderType   string
+	ProviderSource string
+	Agent          string
+	Model          string
+	Protocol       string
+	ErrorCategory  string
+	ErrorCode      string
+	StatusCode     int
 }
 
 type llmErrorBucket struct {
@@ -106,6 +110,8 @@ func (a *llmAggregator) record(now time.Time, ev LLMRequestEvent) {
 	isErr := !ev.Success || ev.StatusCode >= http.StatusBadRequest
 	providerName := SanitizeProviderName(ev.ProviderName)
 	providerType := NormalizeProviderType(ev.ProviderType)
+	providerSource := NormalizeProviderSource(ev.ProviderSource)
+	agent := NormalizeClientAgent(ev.Agent)
 	model := SanitizeModel(ev.Model)
 	protocol := NormalizeProtocol(ev.Protocol)
 	statusCode := clampInt(ev.StatusCode, 0, maxStatusCode)
@@ -124,10 +130,12 @@ func (a *llmAggregator) record(now time.Time, ev LLMRequestEvent) {
 	ttftMs := int64(clampInt64ToInt(ev.TTFTMs, 0, maxDurationMs))
 
 	uKey := llmUsageKey{
-		ProviderName: providerName,
-		ProviderType: providerType,
-		Model:        model,
-		Protocol:     protocol,
+		ProviderName:   providerName,
+		ProviderType:   providerType,
+		ProviderSource: providerSource,
+		Agent:          agent,
+		Model:          model,
+		Protocol:       protocol,
 	}
 
 	a.mu.Lock()
@@ -177,13 +185,15 @@ func (a *llmAggregator) record(now time.Time, ev LLMRequestEvent) {
 
 	if isErr {
 		eKey := llmErrorKey{
-			ProviderName:  providerName,
-			ProviderType:  providerType,
-			Model:         model,
-			Protocol:      protocol,
-			ErrorCategory: NormalizeErrorCategory(ev.ErrorCategory),
-			ErrorCode:     SanitizeErrorCode(ev.ErrorCode),
-			StatusCode:    statusCode,
+			ProviderName:   providerName,
+			ProviderType:   providerType,
+			ProviderSource: providerSource,
+			Agent:          agent,
+			Model:          model,
+			Protocol:       protocol,
+			ErrorCategory:  NormalizeErrorCategory(ev.ErrorCategory),
+			ErrorCode:      SanitizeErrorCode(ev.ErrorCode),
+			StatusCode:     statusCode,
 		}
 		eb := a.getOrCreateErrorBucketLocked(eKey, now)
 		if eb.errorCount < maxAggregateCount {
@@ -205,10 +215,12 @@ func (a *llmAggregator) getOrCreateUsageBucketLocked(key llmUsageKey, now time.T
 	}
 	if len(a.usage) >= maxLLMAggregateBuckets-1 {
 		overflowKey := llmUsageKey{
-			ProviderName: key.ProviderName,
-			ProviderType: key.ProviderType,
-			Model:        "other",
-			Protocol:     key.Protocol,
+			ProviderName:   key.ProviderName,
+			ProviderType:   key.ProviderType,
+			ProviderSource: key.ProviderSource,
+			Agent:          key.Agent,
+			Model:          "other",
+			Protocol:       key.Protocol,
 		}
 		if b, ok := a.usage[overflowKey]; ok {
 			return b
@@ -256,13 +268,15 @@ func (a *llmAggregator) getOrCreateErrorBucketLocked(key llmErrorKey, now time.T
 	}
 	if len(a.errors) >= maxLLMAggregateBuckets-1 {
 		overflowKey := llmErrorKey{
-			ProviderName:  key.ProviderName,
-			ProviderType:  key.ProviderType,
-			Model:         "other",
-			Protocol:      key.Protocol,
-			ErrorCategory: key.ErrorCategory,
-			ErrorCode:     "OTHER",
-			StatusCode:    key.StatusCode,
+			ProviderName:   key.ProviderName,
+			ProviderType:   key.ProviderType,
+			ProviderSource: key.ProviderSource,
+			Agent:          key.Agent,
+			Model:          "other",
+			Protocol:       key.Protocol,
+			ErrorCategory:  key.ErrorCategory,
+			ErrorCode:      "OTHER",
+			StatusCode:     key.StatusCode,
 		}
 		if b, ok := a.errors[overflowKey]; ok {
 			return b
@@ -347,6 +361,12 @@ func (a *llmAggregator) drain() ([]drainedUsageEntry, []drainedErrorEntry, []ret
 		if ki.Protocol != kj.Protocol {
 			return ki.Protocol < kj.Protocol
 		}
+		if ki.Agent != kj.Agent {
+			return ki.Agent < kj.Agent
+		}
+		if ki.ProviderSource != kj.ProviderSource {
+			return ki.ProviderSource < kj.ProviderSource
+		}
 		return ki.ProviderType < kj.ProviderType
 	})
 
@@ -370,6 +390,12 @@ func (a *llmAggregator) drain() ([]drainedUsageEntry, []drainedErrorEntry, []ret
 		}
 		if ki.StatusCode != kj.StatusCode {
 			return ki.StatusCode < kj.StatusCode
+		}
+		if ki.Agent != kj.Agent {
+			return ki.Agent < kj.Agent
+		}
+		if ki.ProviderSource != kj.ProviderSource {
+			return ki.ProviderSource < kj.ProviderSource
 		}
 		return ki.Protocol < kj.Protocol
 	})

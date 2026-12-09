@@ -37,7 +37,7 @@ var allowedEvents = map[string]struct{}{
 	EventLLMError:    {},
 }
 
-// allowedPropertyKeys is the strict client-side property allowlist (48 keys),
+// allowedPropertyKeys is the strict client-side property allowlist (49 keys),
 // transparently forwarded by the schema-agnostic telemetry proxy.
 var allowedPropertyKeys = map[string]struct{}{
 	"app_mode":              {},
@@ -68,6 +68,7 @@ var allowedPropertyKeys = map[string]struct{}{
 	"target_count":          {},
 	"provider_name":         {},
 	"provider_type":         {},
+	"provider_source":       {},
 	"model":                 {},
 	"protocol":              {},
 	"is_stream":             {},
@@ -171,7 +172,7 @@ func NormalizeLocale(raw string) string {
 // Unknown or custom identifiers return "" and are dropped.
 func NormalizeAgentID(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "claude", "claude_code", "claude-code", "claudecode":
+	case "claude", "claude_code", "claude-code", "claudecode", "claude code":
 		return "claude_code"
 	case "codex":
 		return "codex"
@@ -179,12 +180,18 @@ func NormalizeAgentID(raw string) string {
 		return "opencode"
 	case "pi", "pi-agent", "pi-coding-agent", "pi_agent":
 		return "pi"
-	case "agy", "antigravity", "antigravity-cli":
+	case "agy", "antigravity", "antigravity-cli", "antigravity cli":
 		return "antigravity"
-	case "hermes", "hermes-agent":
+	case "hermes", "hermes-agent", "hermes agent":
 		return "hermes"
 	case "openclaw", "open-claw":
 		return "openclaw"
+	case "cursor":
+		return "cursor"
+	case "playground":
+		return "playground"
+	case "unknown":
+		return "unknown"
 	default:
 		return ""
 	}
@@ -543,6 +550,14 @@ func SanitizeProperties(event string, in map[string]interface{}) map[string]inte
 			if event == EventLLMRequest || event == EventLLMError {
 				if s, ok := v.(string); ok {
 					if canonical := NormalizeProviderType(s); canonical != "" {
+						out[k] = canonical
+					}
+				}
+			}
+		case "provider_source":
+			if event == EventLLMRequest || event == EventLLMError {
+				if s, ok := v.(string); ok {
+					if canonical := NormalizeProviderSource(s); canonical != "" {
 						out[k] = canonical
 					}
 				}
