@@ -651,6 +651,32 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   }
 }
 
+export interface ProtocolCheckItem {
+  protocol: 'openai_chat' | 'openai_responses' | 'anthropic_messages' | 'gemini_native' | string
+  label: string
+  endpoint: string
+  ok: boolean
+  status_code: number
+  latency_ms: number
+  provider?: string
+  resolved_model?: string
+  input_tokens?: number
+  output_tokens?: number
+  error?: string
+}
+
+export interface ProtocolCheckResponse {
+  ok: boolean
+  passed: number
+  total: number
+  model: string
+  paused: boolean
+  auth_enabled: boolean
+  total_tokens: number
+  duration_ms: number
+  results: ProtocolCheckItem[]
+}
+
 export const api = {
   // 01 Overview
   getStats: () => request<StatsData>('/api/stats'),
@@ -665,6 +691,11 @@ export const api = {
   reloadGateway: () => request<{ success: boolean; message: string; restart_required?: boolean }>('/api/gateway/reload', { method: 'POST' }),
   toggleGateway: () => request<{ success: boolean; paused: boolean }>('/api/gateway/toggle', { method: 'POST' }),
   stopGateway: () => request<{ success: boolean; message: string }>('/api/gateway/stop', { method: 'POST' }),
+  checkGatewayProtocols: (model?: string, protocol?: string) =>
+    request<ProtocolCheckResponse>('/api/gateway/protocol-check', {
+      method: 'POST',
+      body: JSON.stringify({ model: model || 'auto', ...(protocol ? { protocol } : {}) }),
+    }),
   openExternal: (url: string) =>
     request<{ success?: boolean }>('/api/open-external', {
       method: 'POST',

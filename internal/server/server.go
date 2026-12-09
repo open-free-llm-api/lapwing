@@ -78,6 +78,7 @@ type Server struct {
 	onLanguageChange     func(lang string)
 	onStopRequest        func()
 	onCloudLoginComplete func()
+	clipboardWriter      func(text string) error
 	quitRestoreOnce      sync.Once
 	configWriteMu    sync.Mutex
 	cloudSyncMu      sync.Mutex
@@ -126,6 +127,12 @@ func (s *Server) SetOnCloudLoginComplete(cb func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onCloudLoginComplete = cb
+}
+
+func (s *Server) SetClipboardWriter(fn func(text string) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clipboardWriter = fn
 }
 
 func (s *Server) AttachMetrics(m *metrics.Manager) {
@@ -372,6 +379,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/gateway/reload", s.handleAPIGatewayReload)
 	mux.HandleFunc("/api/gateway/toggle", s.handleAPIGatewayToggle)
 	mux.HandleFunc("/api/gateway/stop", s.handleAPIGatewayStop)
+	mux.HandleFunc("/api/gateway/protocol-check", s.handleAPIGatewayProtocolCheck)
+	mux.HandleFunc("/api/clipboard", s.handleAPIClipboardWrite)
 	mux.HandleFunc("/api/cloud/status", s.handleAPICloudStatus)
 	mux.HandleFunc("/api/cloud/account", s.handleAPICloudAccount)
 	mux.HandleFunc("/api/cloud/resources", s.handleAPICloudResources)

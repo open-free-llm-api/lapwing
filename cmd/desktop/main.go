@@ -217,6 +217,10 @@ func main() {
 		gw.Server.SetOnCloudLoginComplete(func() {
 			app.EmitShowWindow("cloud_oauth_callback")
 		})
+		gw.Server.SetClipboardWriter(func(text string) error {
+			mygo.Clipboard.WriteText(text)
+			return nil
+		})
 	}
 
 	// On Unix, mygo.App.Run handles SIGINT/SIGTERM directly; register manually only on Windows.
