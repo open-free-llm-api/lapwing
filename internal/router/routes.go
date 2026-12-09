@@ -190,6 +190,10 @@ func (r *Router) expandRouteTargets(cfg *config.Config, route config.RouteConfig
 }
 
 func (r *Router) resolveExecutionCandidates(cfg *config.Config, targetModel string, noFallback bool, affinityKey string) ([]resolvedCandidate, bool, error) {
+	return r.resolveExecutionCandidatesForOptions(cfg, targetModel, noFallback, affinityKey, routeOptions{})
+}
+
+func (r *Router) resolveExecutionCandidatesForOptions(cfg *config.Config, targetModel string, noFallback bool, affinityKey string, opts routeOptions) ([]resolvedCandidate, bool, error) {
 	if route, ok := cfg.FindRoute(targetModel); ok && route.IsEnabled() {
 		if !route.IsAuto() || route.EffectiveStrategy() != config.RouteStrategyAutoPool {
 			cands, err := r.expandRouteTargets(cfg, route, noFallback, affinityKey)
@@ -197,7 +201,7 @@ func (r *Router) resolveExecutionCandidates(cfg *config.Config, targetModel stri
 		}
 	}
 
-	providers, resolvedModel, err := r.ResolveRouteWithAffinityKey(targetModel, noFallback, affinityKey)
+	providers, resolvedModel, err := r.resolveRouteWithOptions(targetModel, noFallback, affinityKey, opts)
 	if err != nil {
 		return nil, false, err
 	}

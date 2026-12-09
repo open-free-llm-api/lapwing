@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/open-free-llm-api/lapwing/internal/config"
@@ -18,6 +19,21 @@ type AnthropicMessagesAdapter struct{}
 type anthTurn struct {
 	Role    string                   `json:"role"`
 	Content []map[string]interface{} `json:"content"`
+}
+
+// IsOfficialAnthropicBaseURL reports whether baseURL points to Anthropic's official API
+// (or is empty, which defaults to https://api.anthropic.com/v1/messages).
+func IsOfficialAnthropicBaseURL(baseURL string) bool {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "api.anthropic.com"
 }
 
 func resolveAnthropicMessagesURL(baseURL string) string {
@@ -148,6 +164,10 @@ func convertPartToAnthropicBlock(part map[string]interface{}) (map[string]interf
 }
 
 func buildAnthropicUpstreamPayload(targetModel string, req model.CodexRequest, stream bool) map[string]interface{} {
+	return buildAnthropicUpstreamPayloadWithBaseURL("", targetModel, req, stream)
+}
+
+func buildAnthropicUpstreamPayloadWithBaseURL(baseURL, targetModel string, req model.CodexRequest, stream bool) map[string]interface{} {
 	messages := RequestMessages(req)
 
 	// Pair assistant tool_calls 1:1 with immediately following tool responses to avoid Anthropic 400 on orphans.
@@ -363,14 +383,24 @@ func buildAnthropicUpstreamPayload(targetModel string, req model.CodexRequest, s
 	forcesToolUse := false
 	if len(req.Tools) > 0 {
 		var anthTools []map[string]interface{}
+		allowWebSearch := IsOfficialAnthropicBaseURL(baseURL)
+		seenToolNames := make(map[string]bool)
 		for _, t := range req.Tools {
 			if t.Type == "web_search" || t.Type == "google_search" || strings.HasPrefix(t.Type, "web_search_preview") {
+				if allowWebSearch && !seenToolNames["web_search"] {
+					seenToolNames["web_search"] = true
+					anthTools = append(anthTools, map[string]interface{}{
+						"type": "web_search_20250305",
+						"name": "web_search",
+					})
+				}
 				continue
 			}
 			name := strings.TrimSpace(t.Function.Name)
-			if name == "" {
+			if name == "" || seenToolNames[name] {
 				continue
 			}
+			seenToolNames[name] = true
 			schema := t.Function.Parameters
 			if t.Type == "custom" && schema == nil {
 				schema = t.SynthesizedCustomParameters()
@@ -656,7 +686,7 @@ func mapAnthropicStopReason(stopReason string, hasTools bool) string {
 
 func (a *AnthropicMessagesAdapter) Execute(ctx context.Context, client *http.Client, prov config.ProviderConfig, targetModel string, req model.CodexRequest) (*model.ModelResult, error) {
 	targetURL := resolveAnthropicMessagesURL(prov.BaseURL)
-	payload := buildAnthropicUpstreamPayload(targetModel, req, false)
+	payload := buildAnthropicUpstreamPayloadWithBaseURL(prov.BaseURL, targetModel, req, false)
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -753,7 +783,7 @@ func (a *AnthropicMessagesAdapter) Execute(ctx context.Context, client *http.Cli
 
 func (a *AnthropicMessagesAdapter) ExecuteStream(ctx context.Context, client *http.Client, prov config.ProviderConfig, targetModel string, req model.CodexRequest, onChunk func(chunk model.StreamChunk) error) (*model.ModelResult, error) {
 	targetURL := resolveAnthropicMessagesURL(prov.BaseURL)
-	payload := buildAnthropicUpstreamPayload(targetModel, req, true)
+	payload := buildAnthropicUpstreamPayloadWithBaseURL(prov.BaseURL, targetModel, req, true)
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err

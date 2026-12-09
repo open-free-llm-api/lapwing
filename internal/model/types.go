@@ -20,6 +20,8 @@ type CodexRequest struct {
 	Stop            json.RawMessage `json:"stop,omitempty"`
 	StopSequences   []string        `json:"stop_sequences,omitempty"`
 	Client          string          `json:"client,omitempty"`
+	SessionID       string          `json:"-"`
+	SubagentID      string          `json:"-"`
 	TargetProvider  string          `json:"target_provider,omitempty"`
 	Provider        string          `json:"provider,omitempty"`
 	NoFallback      bool            `json:"no_fallback,omitempty"`

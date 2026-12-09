@@ -2245,7 +2245,7 @@ func TestAgyAuthSwitchingSoftDetachAndStateAccuracy(t *testing.T) {
 		t.Fatalf("unexpected vertex-ai agy config: %+v", cfgMap)
 	}
 
-	// 4. Switch via SaveAgentConfigOnly to oauth-personal -> MUST DELETE modelProvider (prevent yetone/magpie bug!) and managed env.* keys
+	// 4. Switch via SaveAgentConfigOnly to oauth-personal -> MUST DELETE modelProvider (prevent orphaned provider override) and managed env.* keys
 	if err := SaveAgentConfigOnly("agy", ConfigOnlyOptions{
 		AuthMode: "oauth-personal",
 		Model:    "gemini-4-neon-high",
@@ -2254,7 +2254,7 @@ func TestAgyAuthSwitchingSoftDetachAndStateAccuracy(t *testing.T) {
 	}
 	cfgMap = readAgyMap()
 	if _, hasMP := cfgMap["modelProvider"]; hasMP {
-		t.Fatalf("expected modelProvider deleted when switching to oauth-personal (magpie bug guard), got: %+v", cfgMap)
+		t.Fatalf("expected modelProvider deleted when switching to oauth-personal, got: %+v", cfgMap)
 	}
 	if _, hasEnv := cfgMap["env"]; hasEnv {
 		t.Fatalf("expected empty managed env object deleted on oauth-personal switch, got: %+v", cfgMap)
@@ -2885,7 +2885,7 @@ func TestAgySurgicalLosslessRollback(t *testing.T) {
 		t.Fatalf("RestoreAgent(agy) failed: %v", err)
 	}
 
-	// Verify surgical rollback: modelProvider & model removed (no magpie orphan!), custom edits & unrelated fields preserved
+	// Verify surgical rollback: modelProvider & model removed (no orphaned override), custom edits & unrelated fields preserved
 	restoredCfgRaw := mustReadFile(t, agyCfg)
 	if !strings.Contains(string(restoredCfgRaw), "// preserve agy settings comment") {
 		t.Fatalf("expected JSONC comment preserved, got:\n%s", string(restoredCfgRaw))

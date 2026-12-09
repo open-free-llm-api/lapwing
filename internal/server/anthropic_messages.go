@@ -662,6 +662,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if codexReq.Client == "OpenAI Client" || codexReq.Client == "" {
 		codexReq.Client = "Claude Code"
 	}
+	codexReq.SessionID, codexReq.SubagentID = extractSessionIdentity(r, anthReq.Metadata)
 
 	if strings.EqualFold(r.Header.Get("X-No-Fallback"), "true") || strings.EqualFold(r.Header.Get("X-Test"), "true") {
 		codexReq.NoFallback = true

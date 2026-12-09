@@ -7,10 +7,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-free-llm-api/lapwing/internal/adapter"
 	"github.com/open-free-llm-api/lapwing/internal/config"
+	"github.com/open-free-llm-api/lapwing/internal/model"
 )
 
-const reliabilityHalfLife = 48 * time.Hour
+const (
+	reliabilityHalfLife = 48 * time.Hour
+
+	toolRejectionLimit  = 3
+	toolRejectionWindow = 1 * time.Hour
+	toolBenchDuration   = 2 * time.Hour
+)
 
 type cooldownEntry struct {
 	Until  time.Time
@@ -24,12 +32,14 @@ type reliabilityBucket struct {
 }
 
 type poolState struct {
-	mu          sync.Mutex
-	cooldowns   map[string]cooldownEntry
-	reliability map[string]reliabilityBucket
-	inFlight    map[string]int
-	rpmWindow   map[string][]time.Time
-	dailyCounts map[string]dailyBucket
+	mu               sync.Mutex
+	cooldowns        map[string]cooldownEntry
+	reliability      map[string]reliabilityBucket
+	inFlight         map[string]int
+	rpmWindow        map[string][]time.Time
+	dailyCounts      map[string]dailyBucket
+	toolRejections   map[string][]time.Time
+	toolBenchedUntil map[string]time.Time
 }
 
 type dailyBucket struct {
@@ -39,11 +49,13 @@ type dailyBucket struct {
 
 func newPoolState() *poolState {
 	return &poolState{
-		cooldowns:   make(map[string]cooldownEntry),
-		reliability: make(map[string]reliabilityBucket),
-		inFlight:    make(map[string]int),
-		rpmWindow:   make(map[string][]time.Time),
-		dailyCounts: make(map[string]dailyBucket),
+		cooldowns:        make(map[string]cooldownEntry),
+		reliability:      make(map[string]reliabilityBucket),
+		inFlight:         make(map[string]int),
+		rpmWindow:        make(map[string][]time.Time),
+		dailyCounts:      make(map[string]dailyBucket),
+		toolRejections:   make(map[string][]time.Time),
+		toolBenchedUntil: make(map[string]time.Time),
 	}
 }
 
@@ -207,7 +219,7 @@ func (ps *poolState) markFailureAt(providerName, modelName string, err error, no
 	ps.mu.Lock()
 	if dur > 0 {
 		newUntil := now.Add(dur)
-		// Never shorten an active longer cooldown (prevents freellmapi #1877).
+		// Never shorten an active longer cooldown when a shorter cooldown error occurs.
 		if existing, ok := ps.cooldowns[cooldownKey]; !ok || newUntil.After(existing.Until) {
 			ps.cooldowns[cooldownKey] = cooldownEntry{
 				Until:  newUntil,
@@ -237,6 +249,145 @@ func (ps *poolState) clearProviderCooldowns() {
 		}
 	}
 	ps.mu.Unlock()
+}
+
+func (ps *poolState) noteToolRejection(providerName, modelName string) {
+	ps.noteToolRejectionAt(providerName, modelName, time.Now())
+}
+
+func (ps *poolState) noteToolRejectionAt(providerName, modelName string, now time.Time) {
+	if ps == nil || providerName == "" || modelName == "" {
+		return
+	}
+	mKey := poolMemberKey(providerName, modelName)
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	recent := pruneOlderThan(ps.toolRejections[mKey], now.Add(-toolRejectionWindow))
+	recent = append(recent, now)
+	if len(recent) >= toolRejectionLimit {
+		ps.toolBenchedUntil[mKey] = now.Add(toolBenchDuration)
+		delete(ps.toolRejections, mKey)
+		return
+	}
+	ps.toolRejections[mKey] = recent
+}
+
+func (ps *poolState) clearToolRejections(providerName, modelName string) {
+	if ps == nil || providerName == "" || modelName == "" {
+		return
+	}
+	mKey := poolMemberKey(providerName, modelName)
+	ps.mu.Lock()
+	delete(ps.toolRejections, mKey)
+	delete(ps.toolBenchedUntil, mKey)
+	ps.mu.Unlock()
+}
+
+func (ps *poolState) isToolBenched(providerName, modelName string, now time.Time) bool {
+	if ps == nil || providerName == "" || modelName == "" {
+		return false
+	}
+	mKey := poolMemberKey(providerName, modelName)
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	until, ok := ps.toolBenchedUntil[mKey]
+	if !ok {
+		return false
+	}
+	if !until.After(now) {
+		delete(ps.toolBenchedUntil, mKey)
+		return false
+	}
+	return true
+}
+
+func isToolRejectionError(err error, hasTools bool) bool {
+	if !hasTools || err == nil {
+		return false
+	}
+	if isNonRetryableClientError(err) || isQuotaExhausted(err) {
+		return false
+	}
+	if dur, _, _ := classifyCooldownForError(err); dur > 0 {
+		// Auth, payment, retired model, 5xx, rate-limit, and transport failures are not tool-capability rejections.
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// Exclude in-band upstream server outages (e.g. HTTP 200 SSE {"error":{"message":"overloaded"}})
+	// so they still go through normal markFailure reliability tracking.
+	if strings.Contains(msg, "internal server error") ||
+		strings.Contains(msg, "service unavailable") ||
+		strings.Contains(msg, "temporarily unavailable") ||
+		strings.Contains(msg, "overloaded") ||
+		strings.Contains(msg, "bad gateway") ||
+		strings.Contains(msg, `"type":"server_error"`) ||
+		strings.Contains(msg, `"type": "server_error"`) {
+		return false
+	}
+	if strings.Contains(msg, "tool_use_failed") ||
+		strings.Contains(msg, "tool choice is none") ||
+		strings.Contains(msg, "failed_generation") ||
+		strings.Contains(msg, "does not support tools") ||
+		strings.Contains(msg, "tools is not supported") ||
+		strings.Contains(msg, "tool calling is not supported") ||
+		strings.Contains(msg, "function calling is not supported") ||
+		strings.Contains(msg, "tool_choice") {
+		return true
+	}
+	if strings.Contains(msg, "http 400") || strings.Contains(msg, "http 422") {
+		return true
+	}
+	return strings.Contains(msg, "upstream error:") &&
+		(strings.Contains(msg, "invalid_request_error") || strings.Contains(msg, "invalid_argument"))
+}
+
+type routeOptions struct {
+	wantWebSearch   bool
+	wantTools       bool
+	leadAffinityKey string
+}
+
+func requestHasWebSearch(req model.CodexRequest) bool {
+	for _, t := range req.Tools {
+		if t.Type == "web_search" || t.Type == "google_search" || strings.HasPrefix(t.Type, "web_search_preview") {
+			return true
+		}
+	}
+	return false
+}
+
+func requestHasFunctionTools(req model.CodexRequest) bool {
+	for _, t := range req.Tools {
+		if t.Type == "web_search" || t.Type == "google_search" || strings.HasPrefix(t.Type, "web_search_preview") {
+			continue
+		}
+		if strings.TrimSpace(t.Function.Name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func requestHasTools(req model.CodexRequest) bool {
+	return len(req.Tools) > 0
+}
+
+func supportsNativeWebSearch(prov config.ProviderConfig, modelName string) bool {
+	lowerType := strings.ToLower(strings.TrimSpace(prov.Type))
+	lowerModel := strings.ToLower(strings.TrimSpace(modelName))
+	switch lowerType {
+	case "google_ai_studio", "gcp_vertex_ai":
+		if lowerModel == "" {
+			return true
+		}
+		return strings.Contains(lowerModel, "gemini") && !strings.Contains(lowerModel, "gemma") && isChatCapableModelName(modelName)
+	case "openai_responses":
+		return true
+	case "anthropic", "anthropic_messages":
+		return adapter.IsOfficialAnthropicBaseURL(prov.BaseURL)
+	default:
+		return false
+	}
 }
 
 func (ps *poolState) cooldownRemaining(providerName, modelName string, now time.Time) time.Duration {
@@ -364,10 +515,28 @@ func isChatCapableModelName(name string) bool {
 }
 
 type pooledChoice struct {
-	Provider config.ProviderConfig
-	Model    string
-	Cooldown time.Duration
-	Score    float64
+	Provider         config.ProviderConfig
+	Model            string
+	Cooldown         time.Duration
+	Score            float64
+	WebSearchCapable bool
+	ToolBenched      bool
+}
+
+func poolChoiceBetter(a, b pooledChoice, opts routeOptions) bool {
+	if (a.Cooldown == 0) != (b.Cooldown == 0) {
+		return a.Cooldown == 0
+	}
+	if opts.wantTools && a.ToolBenched != b.ToolBenched {
+		return !a.ToolBenched
+	}
+	if opts.wantWebSearch && a.WebSearchCapable != b.WebSearchCapable {
+		return a.WebSearchCapable
+	}
+	if a.Cooldown > 0 && b.Cooldown > 0 && a.Cooldown != b.Cooldown {
+		return a.Cooldown < b.Cooldown
+	}
+	return a.Score > b.Score
 }
 
 // CountVerifiedAutoPool returns the count of active credentialed providers and
@@ -402,6 +571,10 @@ func CountVerifiedAutoPool(cfg *config.Config) (providers int, models int) {
 }
 
 func (r *Router) rankPoolChoices(cfg *config.Config, activeNames []string, providerByName map[string]config.ProviderConfig, defaultTarget string) []pooledChoice {
+	return r.rankPoolChoicesForOptions(cfg, activeNames, providerByName, defaultTarget, routeOptions{})
+}
+
+func (r *Router) rankPoolChoicesForOptions(cfg *config.Config, activeNames []string, providerByName map[string]config.ProviderConfig, defaultTarget string, opts routeOptions) []pooledChoice {
 	now := time.Now()
 	var choices []pooledChoice
 	defProv, defModel := splitExplicitProviderModel(cfg, defaultTarget)
@@ -433,18 +606,18 @@ func (r *Router) rankPoolChoices(cfg *config.Config, activeNames []string, provi
 			isDef := defModel != "" && strings.EqualFold(m, defModel) && (defProv == "" || p.Name == defProv)
 			sc := r.pool.scoreMember(p, m, lat, isDef)
 			c := pooledChoice{
-				Provider: p,
-				Model:    m,
-				Cooldown: cd,
-				Score:    sc,
+				Provider:         p,
+				Model:            m,
+				Cooldown:         cd,
+				Score:            sc,
+				WebSearchCapable: opts.wantWebSearch && supportsNativeWebSearch(p, m),
+				ToolBenched:      opts.wantTools && r.pool.isToolBenched(p.Name, m, now),
 			}
 			if bestChoice == nil {
 				bestChoice = &c
 				continue
 			}
-			// Prefer non-cooled-down over cooled-down, then higher score
-			if (bestChoice.Cooldown > 0 && c.Cooldown == 0) ||
-				((bestChoice.Cooldown == 0) == (c.Cooldown == 0) && c.Score > bestChoice.Score) {
+			if poolChoiceBetter(c, *bestChoice, opts) {
 				bestChoice = &c
 			}
 		}
@@ -454,16 +627,36 @@ func (r *Router) rankPoolChoices(cfg *config.Config, activeNames []string, provi
 	}
 
 	sort.SliceStable(choices, func(i, j int) bool {
-		ci, cj := choices[i].Cooldown, choices[j].Cooldown
-		if (ci == 0) != (cj == 0) {
-			return ci == 0
-		}
-		if ci > 0 && cj > 0 && ci != cj {
-			return ci < cj
-		}
-		return choices[i].Score > choices[j].Score
+		return poolChoiceBetter(choices[i], choices[j], opts)
 	})
 	return choices
+}
+
+func (r *Router) orderProvidersByCapabilities(cands []config.ProviderConfig, targetModel string, opts routeOptions) []config.ProviderConfig {
+	if len(cands) <= 1 || (!opts.wantWebSearch && !opts.wantTools) {
+		return cands
+	}
+	now := time.Now()
+	reordered := make([]config.ProviderConfig, len(cands))
+	copy(reordered, cands)
+	sort.SliceStable(reordered, func(i, j int) bool {
+		if opts.wantTools && r.pool != nil {
+			bi := r.pool.isToolBenched(reordered[i].Name, targetModel, now)
+			bj := r.pool.isToolBenched(reordered[j].Name, targetModel, now)
+			if bi != bj {
+				return !bi
+			}
+		}
+		if opts.wantWebSearch {
+			si := supportsNativeWebSearch(reordered[i], targetModel)
+			sj := supportsNativeWebSearch(reordered[j], targetModel)
+			if si != sj {
+				return si
+			}
+		}
+		return false
+	})
+	return reordered
 }
 
 func (r *Router) deprioritizeCooledDown(cands []config.ProviderConfig, targetModel string) []config.ProviderConfig {

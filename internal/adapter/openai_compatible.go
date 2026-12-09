@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/open-free-llm-api/lapwing/internal/config"
@@ -14,6 +15,20 @@ import (
 )
 
 type OpenAICompatibleAdapter struct{}
+
+// IsGroqGPTOSS reports whether the upstream target is an OpenAI gpt-oss model on Groq,
+// which natively supports Groq's server-side {"type":"browser_search"} built-in tool.
+func IsGroqGPTOSS(baseURL, targetModel string) bool {
+	if !strings.Contains(strings.ToLower(strings.TrimSpace(targetModel)), "gpt-oss") {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "api.groq.com" || strings.HasSuffix(host, ".groq.com")
+}
 
 func resolveChatCompletionsURL(baseURL string) string {
 	if baseURL == "" {
@@ -215,6 +230,10 @@ func buildOpenAIChatPayloadForProvider(providerName, targetModel string, req mod
 }
 
 func buildOpenAIChatPayloadWithOptions(providerName, targetModel string, req model.CodexRequest, stream bool) (map[string]interface{}, map[string]string) {
+	return buildOpenAIChatPayloadWithTarget(providerName, "", targetModel, req, stream)
+}
+
+func buildOpenAIChatPayloadWithTarget(providerName, baseURL, targetModel string, req model.CodexRequest, stream bool) (map[string]interface{}, map[string]string) {
 	origToSanitized := make(map[string]string)
 	sanitizedToOrig := make(map[string]string)
 	usedSanitized := make(map[string]bool)
@@ -290,8 +309,10 @@ func buildOpenAIChatPayloadWithOptions(providerName, targetModel string, req mod
 
 	if len(req.Tools) > 0 {
 		var validTools []model.OpenAITool
+		hasWebSearch := false
 		for _, t := range req.Tools {
-			if t.Type == "web_search" || strings.HasPrefix(t.Type, "web_search_preview") {
+			if t.Type == "web_search" || t.Type == "google_search" || strings.HasPrefix(t.Type, "web_search_preview") {
+				hasWebSearch = true
 				continue
 			}
 			if strings.TrimSpace(t.Function.Name) == "" {
@@ -341,6 +362,39 @@ func buildOpenAIChatPayloadWithOptions(providerName, targetModel string, req mod
 					}
 				} else {
 					payload["tool_choice"] = req.ToolChoice
+				}
+			}
+		} else if hasWebSearch && IsGroqGPTOSS(baseURL, targetModel) && len(req.ResponseFormat) == 0 && len(req.Text) == 0 {
+			// Groq gpt-oss models support server-side browser_search (incompatible with response_format).
+			// Honor explicit tool_choice="none" by leaving tools omitted; otherwise send browser_search
+			// so Groq does not reject a search prompt with "Tool choice is none, but model called a tool".
+			explicitNone := false
+			forwardedChoice := ""
+			if len(req.ToolChoice) > 0 {
+				var choiceStr string
+				var choiceObj struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(req.ToolChoice, &choiceStr) == nil {
+					switch choiceStr {
+					case "none":
+						explicitNone = true
+					case "auto", "required":
+						forwardedChoice = choiceStr
+					}
+				} else if json.Unmarshal(req.ToolChoice, &choiceObj) == nil {
+					switch choiceObj.Type {
+					case "none":
+						explicitNone = true
+					case "auto", "required":
+						forwardedChoice = choiceObj.Type
+					}
+				}
+			}
+			if !explicitNone {
+				payload["tools"] = []map[string]interface{}{{"type": "browser_search"}}
+				if forwardedChoice != "" {
+					payload["tool_choice"] = forwardedChoice
 				}
 			}
 		}
@@ -415,7 +469,7 @@ func buildOpenAIChatPayloadWithOptions(providerName, targetModel string, req mod
 func (a *OpenAICompatibleAdapter) Execute(ctx context.Context, client *http.Client, prov config.ProviderConfig, targetModel string, req model.CodexRequest) (*model.ModelResult, error) {
 	targetURL := resolveChatCompletionsURL(prov.BaseURL)
 
-	payload, nameMap := buildOpenAIChatPayloadWithOptions(prov.Name, targetModel, req, false)
+	payload, nameMap := buildOpenAIChatPayloadWithTarget(prov.Name, prov.BaseURL, targetModel, req, false)
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -527,7 +581,7 @@ func (a *OpenAICompatibleAdapter) Execute(ctx context.Context, client *http.Clie
 func (a *OpenAICompatibleAdapter) ExecuteStream(ctx context.Context, client *http.Client, prov config.ProviderConfig, targetModel string, req model.CodexRequest, onChunk func(chunk model.StreamChunk) error) (*model.ModelResult, error) {
 	targetURL := resolveChatCompletionsURL(prov.BaseURL)
 
-	payload, nameMap := buildOpenAIChatPayloadWithOptions(prov.Name, targetModel, req, true)
+	payload, nameMap := buildOpenAIChatPayloadWithTarget(prov.Name, prov.BaseURL, targetModel, req, true)
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err

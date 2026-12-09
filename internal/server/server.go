@@ -836,6 +836,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if codexReq.Client == "" {
 		codexReq.Client = detectClient(r, true)
 	}
+	codexReq.SessionID, codexReq.SubagentID = extractSessionIdentity(r, extractBodyMetadata(bodyBytes))
 	if isPlayground || strings.EqualFold(r.Header.Get("X-No-Fallback"), "true") || strings.EqualFold(r.Header.Get("X-Test"), "true") {
 		codexReq.NoFallback = true
 		if isPlayground {
@@ -1016,6 +1017,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if codexReq.Client == "" {
 		codexReq.Client = detectClient(r, false)
 	}
+	codexReq.SessionID, codexReq.SubagentID = extractSessionIdentity(r, extractBodyMetadata(bodyBytes))
 	if isPlayground || strings.EqualFold(r.Header.Get("X-No-Fallback"), "true") || strings.EqualFold(r.Header.Get("X-Test"), "true") {
 		codexReq.NoFallback = true
 		if isPlayground {

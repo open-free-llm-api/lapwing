@@ -910,6 +910,7 @@ func (s *Server) handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 	cfg := s.GetConfig()
 	codexReq := convertGeminiToCodexRequest(gReq, urlModel, cfg.DefaultModel)
 	codexReq.Client = detectGeminiClient(r)
+	codexReq.SessionID, codexReq.SubagentID = extractSessionIdentity(r, nil)
 	codexReq.Stream = action == "streamGenerateContent"
 
 	if strings.EqualFold(r.Header.Get("X-No-Fallback"), "true") || strings.EqualFold(r.Header.Get("X-Test"), "true") {

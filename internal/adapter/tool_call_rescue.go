@@ -5,8 +5,18 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/open-free-llm-api/lapwing/internal/model"
+)
+
+const (
+	// DefaultMaxReasoningHoldBytes caps how much leading reasoning is buffered before
+	// committing the stream when failover candidates exist.
+	DefaultMaxReasoningHoldBytes = 32 * 1024
+	// DefaultMaxReasoningHoldDuration caps how long leading reasoning is held before
+	// committing the stream so slow-thinking models do not appear stalled.
+	DefaultMaxReasoningHoldDuration = 15 * time.Second
 )
 
 type ToolCallRescueResult struct {
@@ -281,21 +291,42 @@ func RescueInlineToolCalls(text string, tools []model.OpenAITool) ToolCallRescue
 // ToolCallRescueStream wraps a streaming chunk emitter. For normal prose it flushes immediately
 // once the leading bytes cannot match an inline tool-call marker; when a marker is detected it
 // buffers until stream completion and emits structured tool_calls instead of raw dialect text.
+// When holdReasoning is enabled (while failover candidates remain), leading ReasoningText chunks
+// are also held until the first non-reasoning payload (or a safety threshold) so an upstream
+// that emits reasoning and then dies with an in-band error can still fail over cleanly.
 type ToolCallRescueStream struct {
-	tools          []model.OpenAITool
-	emit           func(model.StreamChunk) error
-	passthrough    bool
-	holding        bool
-	providerUsed   string
-	buf            strings.Builder
-	emittedAnyText bool
+	tools               []model.OpenAITool
+	emit                func(model.StreamChunk) error
+	passthrough         bool
+	holding             bool
+	holdReasoning       bool
+	maxReasoningBytes   int
+	maxReasoningHold    time.Duration
+	now                 func() time.Time
+	providerUsed        string
+	buf                 strings.Builder
+	reasoningBuf        strings.Builder
+	reasoningStart      time.Time
+	heldInputTokens     int
+	heldOutputTokens    int
+	heldCachedTokens    int
+	heldReasoningTokens int
+	emittedAnyText      bool
 }
 
 func NewToolCallRescueStream(tools []model.OpenAITool, emit func(model.StreamChunk) error) *ToolCallRescueStream {
+	return NewStreamCommitRescue(tools, false, emit)
+}
+
+func NewStreamCommitRescue(tools []model.OpenAITool, holdReasoning bool, emit func(model.StreamChunk) error) *ToolCallRescueStream {
 	return &ToolCallRescueStream{
-		tools:       tools,
-		emit:        emit,
-		passthrough: len(tools) == 0,
+		tools:             tools,
+		emit:              emit,
+		passthrough:       len(buildAllowedToolSet(tools)) == 0,
+		holdReasoning:     holdReasoning,
+		maxReasoningBytes: DefaultMaxReasoningHoldBytes,
+		maxReasoningHold:  DefaultMaxReasoningHoldDuration,
+		now:               time.Now,
 	}
 }
 
@@ -303,12 +334,74 @@ func (s *ToolCallRescueStream) EmittedPayload() bool {
 	return s.emittedAnyText
 }
 
+func (s *ToolCallRescueStream) flushReasoning() error {
+	if s.reasoningBuf.Len() == 0 {
+		return nil
+	}
+	reasoning := s.reasoningBuf.String()
+	s.reasoningBuf.Reset()
+	s.holdReasoning = false
+	s.emittedAnyText = true
+	inTok, outTok, cachedTok, reasonTok := s.heldInputTokens, s.heldOutputTokens, s.heldCachedTokens, s.heldReasoningTokens
+	s.heldInputTokens, s.heldOutputTokens, s.heldCachedTokens, s.heldReasoningTokens = 0, 0, 0, 0
+	if s.emit != nil {
+		return s.emit(model.StreamChunk{
+			ReasoningText:   reasoning,
+			ProviderUsed:    s.providerUsed,
+			InputTokens:     inTok,
+			OutputTokens:    outTok,
+			CachedTokens:    cachedTok,
+			ReasoningTokens: reasonTok,
+		})
+	}
+	return nil
+}
+
 func (s *ToolCallRescueStream) OnChunk(chunk model.StreamChunk) error {
 	if chunk.ProviderUsed != "" {
 		s.providerUsed = chunk.ProviderUsed
 	}
+	if s.holdReasoning && !s.emittedAnyText {
+		if chunk.InputTokens > s.heldInputTokens {
+			s.heldInputTokens = chunk.InputTokens
+		}
+		if chunk.OutputTokens > s.heldOutputTokens {
+			s.heldOutputTokens = chunk.OutputTokens
+		}
+		if chunk.CachedTokens > s.heldCachedTokens {
+			s.heldCachedTokens = chunk.CachedTokens
+		}
+		if chunk.ReasoningTokens > s.heldReasoningTokens {
+			s.heldReasoningTokens = chunk.ReasoningTokens
+		}
+	}
+
+	// Defer committing leading reasoning chunks while failover candidates exist.
+	if chunk.ReasoningText != "" && s.holdReasoning && !s.emittedAnyText {
+		if s.reasoningStart.IsZero() {
+			s.reasoningStart = s.now()
+		}
+		s.reasoningBuf.WriteString(chunk.ReasoningText)
+		chunk.ReasoningText = ""
+		if chunk.Text == "" && len(chunk.ToolCalls) == 0 {
+			if (s.maxReasoningBytes > 0 && s.reasoningBuf.Len() >= s.maxReasoningBytes) ||
+				(s.maxReasoningHold > 0 && s.now().Sub(s.reasoningStart) >= s.maxReasoningHold) {
+				return s.flushReasoning()
+			}
+			return nil
+		}
+	}
+
 	if s.passthrough {
-		if chunk.Text != "" || chunk.ReasoningText != "" || len(chunk.ToolCalls) > 0 {
+		hasPayload := chunk.Text != "" || chunk.ReasoningText != "" || len(chunk.ToolCalls) > 0
+		if !hasPayload && s.holdReasoning && !s.emittedAnyText {
+			return nil
+		}
+		if hasPayload {
+			if err := s.flushReasoning(); err != nil {
+				return err
+			}
+			s.holdReasoning = false
 			s.emittedAnyText = true
 		}
 		if s.emit != nil {
@@ -317,12 +410,16 @@ func (s *ToolCallRescueStream) OnChunk(chunk model.StreamChunk) error {
 		return nil
 	}
 
-	// Native tool calls or reasoning chunks pass through; flush any buffered text first.
+	// Native tool calls pass through; flush any buffered reasoning and text first.
 	if len(chunk.ToolCalls) > 0 {
+		if err := s.flushReasoning(); err != nil {
+			return err
+		}
 		if err := s.flushRawBuffer(); err != nil {
 			return err
 		}
 		s.passthrough = true
+		s.holdReasoning = false
 		s.emittedAnyText = true
 		if s.emit != nil {
 			return s.emit(chunk)
@@ -333,11 +430,35 @@ func (s *ToolCallRescueStream) OnChunk(chunk model.StreamChunk) error {
 	if chunk.Text == "" {
 		if chunk.ReasoningText != "" {
 			s.emittedAnyText = true
+			if s.emit != nil {
+				return s.emit(chunk)
+			}
+			return nil
+		}
+		if s.holdReasoning && !s.emittedAnyText {
+			return nil
 		}
 		if s.emit != nil {
 			return s.emit(chunk)
 		}
 		return nil
+	}
+
+	// Preserve non-held reasoning if an upstream delivers reasoning and text in the same chunk.
+	if chunk.ReasoningText != "" {
+		s.emittedAnyText = true
+		if s.emit != nil {
+			if err := s.emit(model.StreamChunk{
+				ReasoningText:   chunk.ReasoningText,
+				ProviderUsed:    s.providerUsed,
+				InputTokens:     chunk.InputTokens,
+				OutputTokens:    chunk.OutputTokens,
+				CachedTokens:    chunk.CachedTokens,
+				ReasoningTokens: chunk.ReasoningTokens,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 
 	s.buf.WriteString(chunk.Text)
@@ -351,7 +472,11 @@ func (s *ToolCallRescueStream) OnChunk(chunk model.StreamChunk) error {
 		if couldBecomeDialectMarker(cur) || couldBecomeJSONToolShape(cur) {
 			return nil
 		}
-		// Ordinary prose: flush buffered prefix and switch to zero-overhead passthrough.
+		// Ordinary prose: flush buffered reasoning + prefix and switch to zero-overhead passthrough.
+		if err := s.flushReasoning(); err != nil {
+			return err
+		}
+		s.holdReasoning = false
 		s.passthrough = true
 		return s.flushRawBuffer()
 	}
@@ -375,47 +500,60 @@ func (s *ToolCallRescueStream) flushRawBuffer() error {
 // Finish resolves any held buffer at stream end. It returns the rescue result and whether a
 // dead (unparseable) dialect turn was detected before any payload reached the client.
 func (s *ToolCallRescueStream) Finish(res *model.ModelResult, allowFailover bool) (ToolCallRescueResult, bool, error) {
-	if s.passthrough || s.buf.Len() == 0 {
-		return ToolCallRescueResult{}, false, nil
-	}
-	buffered := s.buf.String()
-	s.buf.Reset()
+	if s.buf.Len() > 0 {
+		buffered := s.buf.String()
+		s.buf.Reset()
 
-	rescued := RescueInlineToolCalls(buffered, s.tools)
-	if len(rescued.Calls) > 0 {
-		if rescued.CleanText != "" {
+		rescued := RescueInlineToolCalls(buffered, s.tools)
+		if len(rescued.Calls) > 0 {
+			if err := s.flushReasoning(); err != nil {
+				return rescued, false, err
+			}
+			if rescued.CleanText != "" {
+				s.emittedAnyText = true
+				if s.emit != nil {
+					if err := s.emit(model.StreamChunk{Text: rescued.CleanText, ProviderUsed: s.providerUsed}); err != nil {
+						return rescued, false, err
+					}
+				}
+			}
 			s.emittedAnyText = true
 			if s.emit != nil {
-				if err := s.emit(model.StreamChunk{Text: rescued.CleanText, ProviderUsed: s.providerUsed}); err != nil {
+				if err := s.emit(model.StreamChunk{ToolCalls: rescued.Calls, ProviderUsed: s.providerUsed}); err != nil {
 					return rescued, false, err
 				}
 			}
+			if res != nil {
+				res.Text = rescued.CleanText
+				res.ToolCalls = rescued.Calls
+				res.FinishReason = "tool_calls"
+			}
+			return rescued, false, nil
+		}
+
+		// Unparseable dialect turn: let router fail over when nothing has been sent to the client yet.
+		if rescued.Detected && !s.emittedAnyText && allowFailover {
+			s.reasoningBuf.Reset()
+			return rescued, true, nil
+		}
+
+		// Ordinary JSON or non-recoverable text: deliver reasoning + text as-is.
+		if err := s.flushReasoning(); err != nil {
+			return rescued, false, err
 		}
 		s.emittedAnyText = true
 		if s.emit != nil {
-			if err := s.emit(model.StreamChunk{ToolCalls: rescued.Calls, ProviderUsed: s.providerUsed}); err != nil {
+			if err := s.emit(model.StreamChunk{Text: buffered, ProviderUsed: s.providerUsed}); err != nil {
 				return rescued, false, err
 			}
-		}
-		if res != nil {
-			res.Text = rescued.CleanText
-			res.ToolCalls = rescued.Calls
-			res.FinishReason = "tool_calls"
 		}
 		return rescued, false, nil
 	}
 
-	// Unparseable dialect turn: let router fail over when nothing has been sent to the client yet.
-	if rescued.Detected && !s.emittedAnyText && allowFailover {
-		return rescued, true, nil
-	}
-
-	// Ordinary JSON or non-recoverable text: deliver as-is.
-	s.emittedAnyText = true
-	if s.emit != nil {
-		if err := s.emit(model.StreamChunk{Text: buffered, ProviderUsed: s.providerUsed}); err != nil {
-			return rescued, false, err
+	if s.reasoningBuf.Len() > 0 {
+		if err := s.flushReasoning(); err != nil {
+			return ToolCallRescueResult{}, false, err
 		}
 	}
-	return rescued, false, nil
+	return ToolCallRescueResult{}, false, nil
 }

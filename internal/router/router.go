@@ -130,47 +130,93 @@ func extractFirstUserFromInput(raw json.RawMessage) string {
 	return ""
 }
 
-// computeAffinityKey hashes system instructions and the first user message separately
+// computeAffinityKey prefers an explicit client session ID when provided, and
+// otherwise hashes system instructions and the first user message separately
 // so long system prompts (>8KB) do not collide across distinct sessions.
 func computeAffinityKey(req model.CodexRequest) string {
-	var firstUser string
-	for _, m := range req.Messages {
-		if m.Role == "user" && len(m.Content) > 0 {
-			firstUser = m.Content
-			break
+	key, _ := computeAffinityKeys(req)
+	return key
+}
+
+func computeAffinityKeys(req model.CodexRequest) (affinityKey, leadKey string) {
+	baseKey := ""
+	if sid := strings.TrimSpace(req.SessionID); sid != "" {
+		baseKey = fmt.Sprintf("%s:sid:%s", req.Client, sid)
+		if sub := strings.TrimSpace(req.SubagentID); sub != "" {
+			leadKey = baseKey
+			baseKey = fmt.Sprintf("%s:sub:%s", baseKey, sub)
 		}
-	}
-	if firstUser == "" && len(req.Input) > 0 {
-		firstUser = extractFirstUserFromInput(req.Input)
+	} else {
+		var firstUser string
+		for _, m := range req.Messages {
+			if m.Role == "user" && len(m.Content) > 0 {
+				firstUser = m.Content
+				break
+			}
+		}
+		if firstUser == "" && len(req.Input) > 0 {
+			firstUser = extractFirstUserFromInput(req.Input)
+		}
+
+		if len(req.Instructions) > 20 {
+			hInst := fnv32(req.Instructions)
+			hUser := fnv32(firstUser)
+			baseKey = fmt.Sprintf("%s:inst:%x:%x", req.Client, hInst, hUser)
+		} else {
+			for _, m := range req.Messages {
+				if m.Role == "system" && len(m.Content) > 20 {
+					hSys := fnv32(m.Content)
+					hUser := fnv32(firstUser)
+					baseKey = fmt.Sprintf("%s:sys:%x:%x", req.Client, hSys, hUser)
+					break
+				}
+			}
+		}
+		if baseKey == "" {
+			if firstUser != "" {
+				h := fnv32(firstUser)
+				baseKey = fmt.Sprintf("%s:first:%x", req.Client, h)
+			} else if len(req.Input) > 2 {
+				rawInput := strings.TrimSpace(string(req.Input))
+				if rawInput != "" && rawInput != "null" {
+					h := fnv32(rawInput)
+					baseKey = fmt.Sprintf("%s:in:%x", req.Client, h)
+				}
+			}
+		}
+		if baseKey == "" {
+			if req.Client != "" {
+				baseKey = "client:" + req.Client
+			} else {
+				baseKey = "default"
+			}
+		}
 	}
 
-	if len(req.Instructions) > 20 {
-		hInst := fnv32(req.Instructions)
-		hUser := fnv32(firstUser)
-		return fmt.Sprintf("%s:inst:%x:%x", req.Client, hInst, hUser)
+	// Keep pure web_search side-queries in a dedicated affinity bucket so routing a search
+	// turn to a search-capable provider never evicts the main session's prompt-cache affinity,
+	// while still inheriting the lead session's provider when that provider already supports search.
+	if requestHasWebSearch(req) && !requestHasFunctionTools(req) {
+		if leadKey == "" {
+			leadKey = baseKey
+		}
+		return baseKey + ":search", leadKey
 	}
-	for _, m := range req.Messages {
-		if m.Role == "system" && len(m.Content) > 20 {
-			hSys := fnv32(m.Content)
-			hUser := fnv32(firstUser)
-			return fmt.Sprintf("%s:sys:%x:%x", req.Client, hSys, hUser)
+	return baseKey, leadKey
+}
+
+func (r *Router) lookupAffinity(affinityKey, leadKey string) (AffinityRecord, bool) {
+	if affinityKey != "" {
+		if rec, ok := r.getAffinity(affinityKey); ok {
+			return rec, true
 		}
 	}
-	if firstUser != "" {
-		h := fnv32(firstUser)
-		return fmt.Sprintf("%s:first:%x", req.Client, h)
-	}
-	if len(req.Input) > 2 {
-		rawInput := strings.TrimSpace(string(req.Input))
-		if rawInput != "" && rawInput != "null" {
-			h := fnv32(rawInput)
-			return fmt.Sprintf("%s:in:%x", req.Client, h)
+	if leadKey != "" && leadKey != affinityKey {
+		if rec, ok := r.getAffinity(leadKey); ok {
+			return rec, true
 		}
 	}
-	if req.Client != "" {
-		return "client:" + req.Client
-	}
-	return "default"
+	return AffinityRecord{}, false
 }
 
 func (r *Router) getAffinity(key string) (AffinityRecord, bool) {
@@ -231,6 +277,10 @@ func (r *Router) estimateProviderLatency(cand config.ProviderConfig, targetModel
 
 // applyPolicyToCandidates orders candidate providers by the configured routing policy (sticky, lowest_latency, or round_robin).
 func (r *Router) applyPolicyToCandidates(cfg *config.Config, candidates []config.ProviderConfig, targetModel, affinityKey string) []config.ProviderConfig {
+	return r.applyPolicyToCandidatesWithLead(cfg, candidates, targetModel, affinityKey, "")
+}
+
+func (r *Router) applyPolicyToCandidatesWithLead(cfg *config.Config, candidates []config.ProviderConfig, targetModel, affinityKey, leadAffinityKey string) []config.ProviderConfig {
 	if len(candidates) <= 1 {
 		return candidates
 	}
@@ -274,10 +324,10 @@ func (r *Router) applyPolicyToCandidates(cfg *config.Config, candidates []config
 		return reordered
 
 	default: // "sticky"
-		if affinityKey == "" {
+		if affinityKey == "" && leadAffinityKey == "" {
 			return candidates
 		}
-		rec, ok := r.getAffinity(affinityKey)
+		rec, ok := r.lookupAffinity(affinityKey, leadAffinityKey)
 		if !ok {
 			return candidates
 		}
@@ -424,7 +474,11 @@ func (r *Router) ResolveRouteWithAffinity(targetModel string) ([]config.Provider
 }
 
 func (r *Router) selectAutoPoolCandidates(cfg *config.Config, activeNames []string, providerByName map[string]config.ProviderConfig, preferredTarget string) ([]config.ProviderConfig, string) {
-	pooled := r.rankPoolChoices(cfg, activeNames, providerByName, preferredTarget)
+	return r.selectAutoPoolCandidatesForOptions(cfg, activeNames, providerByName, preferredTarget, routeOptions{})
+}
+
+func (r *Router) selectAutoPoolCandidatesForOptions(cfg *config.Config, activeNames []string, providerByName map[string]config.ProviderConfig, preferredTarget string, opts routeOptions) ([]config.ProviderConfig, string) {
+	pooled := r.rankPoolChoicesForOptions(cfg, activeNames, providerByName, preferredTarget, opts)
 	if len(pooled) == 0 {
 		return nil, ""
 	}
@@ -448,11 +502,16 @@ func (r *Router) selectAutoPoolCandidates(cfg *config.Config, activeNames []stri
 	if len(ordered) == 0 {
 		return nil, ""
 	}
+	ordered = r.orderProvidersByCapabilities(ordered, primaryModel, opts)
 	ordered = r.deprioritizeCooledDown(ordered, primaryModel)
 	return ordered, primaryModel
 }
 
 func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool, affinityKey string) ([]config.ProviderConfig, string, error) {
+	return r.resolveRouteWithOptions(targetModel, noFallback, affinityKey, routeOptions{})
+}
+
+func (r *Router) resolveRouteWithOptions(targetModel string, noFallback bool, affinityKey string, opts routeOptions) ([]config.ProviderConfig, string, error) {
 	cfg := r.getConfig()
 	activeNames := effectiveActiveNames(cfg)
 	providerByName := make(map[string]config.ProviderConfig, len(cfg.Providers))
@@ -467,7 +526,7 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 		}
 
 		if cfg.AffinityPolicy == "" || strings.EqualFold(cfg.AffinityPolicy, "sticky") {
-			rec, hasAff := r.getAffinity(affinityKey)
+			rec, hasAff := r.lookupAffinity(affinityKey, opts.leadAffinityKey)
 			if hasAff && rec.ProviderName != "" && rec.ModelName != "" {
 				isActive := false
 				for _, ap := range activeNames {
@@ -480,25 +539,47 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 					if p, exists := providerByName[rec.ProviderName]; exists && !providerMissingRequiredCredentials(p) {
 						cleanRec := adapter.NormalizeModel(rec.ModelName)
 						supports, matchedM := providerExplicitlyOrImplicitlySupports(p, rec.ModelName, cleanRec)
-						if supports && isChatCapableModelName(matchedM) && isModelVerifiedAvailableOnProvider(p, matchedM, rec.ModelName, cleanRec) && r.pool.cooldownRemaining(p.Name, rec.ModelName, time.Now()) == 0 {
-							log.Printf("[Router] auto affinity hit provider=%s model=%s", rec.ProviderName, rec.ModelName)
-							allCands := r.findCandidatesForModel(cfg, rec.ModelName, cleanRec, false)
-							ordered := []config.ProviderConfig{p}
-							for _, c := range allCands {
-								if c.Name != p.Name && isModelVerifiedAvailableOnProvider(c, rec.ModelName, cleanRec) {
-									ordered = append(ordered, c)
+						now := time.Now()
+						if supports && isChatCapableModelName(matchedM) && isModelVerifiedAvailableOnProvider(p, matchedM, rec.ModelName, cleanRec) && r.pool.cooldownRemaining(p.Name, rec.ModelName, now) == 0 {
+							skipSticky := false
+							needsBetterSearch := opts.wantWebSearch && !supportsNativeWebSearch(p, matchedM)
+							needsUnbenchedTools := opts.wantTools && r.pool.isToolBenched(p.Name, rec.ModelName, now)
+							if needsBetterSearch || needsUnbenchedTools {
+								pooled := r.rankPoolChoicesForOptions(cfg, activeNames, providerByName, autoTarget, opts)
+								for _, pc := range pooled {
+									if pc.Cooldown > 0 {
+										continue
+									}
+									if needsBetterSearch && pc.WebSearchCapable {
+										skipSticky = true
+										break
+									}
+									if needsUnbenchedTools && !pc.ToolBenched {
+										skipSticky = true
+										break
+									}
 								}
 							}
-							ordered = r.deprioritizeCooledDown(ordered, rec.ModelName)
-							return ordered, rec.ModelName, nil
+							if !skipSticky {
+								log.Printf("[Router] auto affinity hit provider=%s model=%s", rec.ProviderName, rec.ModelName)
+								allCands := r.findCandidatesForModel(cfg, rec.ModelName, cleanRec, false)
+								ordered := []config.ProviderConfig{p}
+								for _, c := range allCands {
+									if c.Name != p.Name && isModelVerifiedAvailableOnProvider(c, rec.ModelName, cleanRec) {
+										ordered = append(ordered, c)
+									}
+								}
+								ordered = r.deprioritizeCooledDown(ordered, rec.ModelName)
+								return ordered, rec.ModelName, nil
+							}
 						}
 					}
 				}
 			}
 		}
 
-		// Rank active providers and models by quota headroom, in-flight load, cooldown, and latency.
-		if ordered, primaryModel := r.selectAutoPoolCandidates(cfg, activeNames, providerByName, autoTarget); len(ordered) > 0 {
+		// Rank active providers and models by capability, quota headroom, in-flight load, cooldown, and latency.
+		if ordered, primaryModel := r.selectAutoPoolCandidatesForOptions(cfg, activeNames, providerByName, autoTarget, opts); len(ordered) > 0 {
 			log.Printf("[Router] auto pool selected model=%s primary_provider=%s", primaryModel, ordered[0].Name)
 			return ordered, primaryModel, nil
 		}
@@ -509,7 +590,8 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 	cleanModel := adapter.NormalizeModel(targetModel)
 	candidates := r.findCandidatesForModel(cfg, targetModel, cleanModel, noFallback)
 	if len(candidates) > 0 {
-		candidates = r.applyPolicyToCandidates(cfg, candidates, targetModel, affinityKey)
+		candidates = r.applyPolicyToCandidatesWithLead(cfg, candidates, targetModel, affinityKey, opts.leadAffinityKey)
+		candidates = r.orderProvidersByCapabilities(candidates, targetModel, opts)
 		candidates = r.deprioritizeCooledDown(candidates, targetModel)
 		return candidates, targetModel, nil
 	}
@@ -519,21 +601,34 @@ func (r *Router) ResolveRouteWithAffinityKey(targetModel string, noFallback bool
 	}
 
 	cheapFallback := cfg.EffectiveFallbackModel()
+	var deferredCheapCands []config.ProviderConfig
 
 	if cheapFallback != "" && targetModel != cheapFallback && cleanModel != adapter.NormalizeModel(cheapFallback) {
 		fbCandidates := r.findCandidatesForModel(cfg, cheapFallback, adapter.NormalizeModel(cheapFallback), false)
 		if len(fbCandidates) > 0 {
-			fbCandidates = r.applyPolicyToCandidates(cfg, fbCandidates, cheapFallback, affinityKey)
-			log.Printf("[Router] unavailable model=%s, falling back to model=%s provider=%s", targetModel, cheapFallback, fbCandidates[0].Name)
-			return fbCandidates, cheapFallback, nil
+			fbCandidates = r.applyPolicyToCandidatesWithLead(cfg, fbCandidates, cheapFallback, affinityKey, opts.leadAffinityKey)
+			fbCandidates = r.orderProvidersByCapabilities(fbCandidates, cheapFallback, opts)
+			fbCandidates = r.deprioritizeCooledDown(fbCandidates, cheapFallback)
+			if !opts.wantWebSearch || supportsNativeWebSearch(fbCandidates[0], cheapFallback) {
+				log.Printf("[Router] unavailable model=%s, falling back to model=%s provider=%s", targetModel, cheapFallback, fbCandidates[0].Name)
+				return fbCandidates, cheapFallback, nil
+			}
+			deferredCheapCands = fbCandidates
 		}
 	}
 
 	// Delegate unknown-model fallback to the live auto pool across active providers
 	// rather than assuming a hardcoded vendor model exists.
-	if ordered, poolModel := r.selectAutoPoolCandidates(cfg, activeNames, providerByName, cheapFallback); len(ordered) > 0 {
-		log.Printf("[Router] unknown model=%s, falling back via auto pool to provider=%s model=%s", targetModel, ordered[0].Name, poolModel)
-		return ordered, poolModel, nil
+	if ordered, poolModel := r.selectAutoPoolCandidatesForOptions(cfg, activeNames, providerByName, cheapFallback, opts); len(ordered) > 0 {
+		if len(deferredCheapCands) == 0 || supportsNativeWebSearch(ordered[0], poolModel) {
+			log.Printf("[Router] unknown model=%s, falling back via auto pool to provider=%s model=%s", targetModel, ordered[0].Name, poolModel)
+			return ordered, poolModel, nil
+		}
+	}
+
+	if len(deferredCheapCands) > 0 {
+		log.Printf("[Router] unavailable model=%s, falling back to model=%s provider=%s", targetModel, cheapFallback, deferredCheapCands[0].Name)
+		return deferredCheapCands, cheapFallback, nil
 	}
 
 	for _, name := range activeNames {
@@ -772,6 +867,75 @@ func (r *Router) getFallbackCandidates(cfg *config.Config, tried map[string]bool
 	return remaining
 }
 
+func (r *Router) getFallbackCandidatesForOptions(cfg *config.Config, tried map[string]bool, verifiedOnly bool, opts routeOptions) []resolvedCandidate {
+	raw := r.getFallbackCandidates(cfg, tried, verifiedOnly)
+	if len(raw) == 0 {
+		return nil
+	}
+	now := time.Now()
+	type scoredFallback struct {
+		rc          resolvedCandidate
+		cooldown    time.Duration
+		webSearchOK bool
+		toolBenched bool
+	}
+	items := make([]scoredFallback, 0, len(raw))
+	for _, p := range raw {
+		var modelName string
+		if verifiedOnly {
+			var ok bool
+			modelName, ok = r.getVerifiedFallbackAvailableModel(cfg, p)
+			if !ok {
+				continue
+			}
+		} else {
+			modelName = r.getCheapFallbackModel(cfg, p)
+		}
+		if opts.wantWebSearch && !supportsNativeWebSearch(p, modelName) {
+			for _, m := range p.Models {
+				if !supportsNativeWebSearch(p, m) {
+					continue
+				}
+				if verifiedOnly {
+					if !isChatCapableModelName(m) || !isModelVerifiedAvailableOnProvider(p, m) {
+						continue
+					}
+				} else if isModelDisabledOnProvider(p, m) {
+					continue
+				}
+				modelName = m
+				break
+			}
+		}
+		items = append(items, scoredFallback{
+			rc:          resolvedCandidate{Provider: p, Model: modelName, FromRoute: false},
+			cooldown:    r.pool.cooldownRemaining(p.Name, modelName, now),
+			webSearchOK: opts.wantWebSearch && supportsNativeWebSearch(p, modelName),
+			toolBenched: opts.wantTools && r.pool.isToolBenched(p.Name, modelName, now),
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if (items[i].cooldown == 0) != (items[j].cooldown == 0) {
+			return items[i].cooldown == 0
+		}
+		if opts.wantTools && items[i].toolBenched != items[j].toolBenched {
+			return !items[i].toolBenched
+		}
+		if opts.wantWebSearch && items[i].webSearchOK != items[j].webSearchOK {
+			return items[i].webSearchOK
+		}
+		if items[i].cooldown > 0 && items[j].cooldown > 0 && items[i].cooldown != items[j].cooldown {
+			return items[i].cooldown < items[j].cooldown
+		}
+		return false
+	})
+	out := make([]resolvedCandidate, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.rc)
+	}
+	return out
+}
+
 func collectRedactSecrets(cfg *config.Config) []string {
 	if cfg == nil {
 		return nil
@@ -898,7 +1062,12 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 			targetModel = explicitModel
 		}
 	}
-	affinityKey := computeAffinityKey(req)
+	affinityKey, leadAffinityKey := computeAffinityKeys(req)
+	opts := routeOptions{
+		wantWebSearch:   requestHasWebSearch(req),
+		wantTools:       requestHasTools(req),
+		leadAffinityKey: leadAffinityKey,
+	}
 	var candidates []resolvedCandidate
 	var fromRoute bool
 	var err error
@@ -917,7 +1086,7 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 			return nil, fmt.Errorf("target provider [%s] not found", req.TargetProvider)
 		}
 	} else {
-		candidates, fromRoute, err = r.resolveExecutionCandidates(cfg, targetModel, req.NoFallback, affinityKey)
+		candidates, fromRoute, err = r.resolveExecutionCandidatesForOptions(cfg, targetModel, req.NoFallback, affinityKey, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -965,10 +1134,12 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 		releaseLease()
 		dur := time.Since(startTime)
 		execErr = trace.Redact(execErr, redactSecrets...)
-		if execErr == nil {
-			r.pool.markSuccess(cand.Name, actualModel)
-		} else {
-			r.pool.markFailure(cand.Name, actualModel, execErr)
+		if execErr != nil {
+			if isToolRejectionError(execErr, opts.wantTools) {
+				r.pool.noteToolRejection(cand.Name, actualModel)
+			} else {
+				r.pool.markFailure(cand.Name, actualModel, execErr)
+			}
 		}
 		fields := map[string]interface{}{"attempt": attempt + 1, "provider": cand.Name, "model": actualModel, "duration_ms": dur.Milliseconds(), "success": execErr == nil}
 		if execErr != nil {
@@ -982,16 +1153,27 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 		}
 
 		if execErr == nil {
-			canFailover := attempt+1 < len(candidates) && req.TargetProvider == "" && !req.NoFallback && ctx.Err() == nil
+			verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
+			hasFallback := attempt+1 < len(candidates) || (!fromRoute && cfg.IsAutoFallbackEnabled() && len(r.getFallbackCandidates(cfg, tried, verifiedOnly)) > 0)
+			canFailover := hasFallback && req.TargetProvider == "" && !req.NoFallback && ctx.Err() == nil
 			if isEmptyModelResult(res) && canFailover {
+				lastErr = fmt.Errorf("[%s] returned empty response", cand.Name)
 				attempts = appendAttempt(attempts, cand.Name, actualModel, "empty_response", http.StatusOK, dur, nil)
 				log.Printf("[Router] empty response from provider=%s model=%s, trying next candidate", cand.Name, actualModel)
 				continue
 			}
 			if _, deadTurn := applyToolCallRescue(res, req.Tools); deadTurn && canFailover {
+				if opts.wantTools {
+					r.pool.noteToolRejection(cand.Name, actualModel)
+				}
+				lastErr = fmt.Errorf("[%s] returned unparseable inline tool call", cand.Name)
 				attempts = appendAttempt(attempts, cand.Name, actualModel, "dead_tool_call", http.StatusOK, dur, nil)
 				log.Printf("[Router] unparseable inline tool call from provider=%s model=%s, trying next candidate", cand.Name, actualModel)
 				continue
+			}
+			r.pool.markSuccess(cand.Name, actualModel)
+			if opts.wantTools {
+				r.pool.clearToolRejections(cand.Name, actualModel)
 			}
 			attempts = appendAttempt(attempts, cand.Name, actualModel, "ok", http.StatusOK, dur, nil)
 			res.ProviderUsed = cand.Name
@@ -1070,6 +1252,11 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 					}
 					return res2, nil
 				}
+				if isToolRejectionError(execErr2, opts.wantTools) {
+					r.pool.noteToolRejection(cand.Name, altModel)
+				} else {
+					r.pool.markFailure(cand.Name, altModel, execErr2)
+				}
 				statusCode2 := metrics.ExtractHTTPStatusCode(execErr2)
 				attempts = appendAttempt(attempts, cand.Name, altModel, classifyAttemptOutcome(execErr2), statusCode2, dur2, execErr2)
 				if r.metrics != nil {
@@ -1095,32 +1282,46 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 
 	if !fromRoute && !req.NoFallback && cfg.IsAutoFallbackEnabled() && req.TargetProvider == "" && ctx.Err() == nil {
 		verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
-		for _, cand := range r.getFallbackCandidates(cfg, tried, verifiedOnly) {
+		fallbackCands := r.getFallbackCandidatesForOptions(cfg, tried, verifiedOnly, opts)
+		for fbIdx, fb := range fallbackCands {
 			if ctx.Err() != nil {
 				break
 			}
+			cand := fb.Provider
+			fallbackModel := fb.Model
 			tried[cand.Name] = true
-			fallbackModel := ""
-			if verifiedOnly {
-				var ok bool
-				fallbackModel, ok = r.getVerifiedFallbackAvailableModel(cfg, cand)
-				if !ok {
-					continue
-				}
-			} else {
-				fallbackModel = r.getCheapFallbackModel(cfg, cand)
-			}
+			hasMoreFallback := fbIdx+1 < len(fallbackCands) && ctx.Err() == nil
 			log.Printf("[Router] primary candidate failed (%v), failing over to provider=%s model=%s", lastErr, cand.Name, fallbackModel)
 			adp, exists := r.adapters[cand.Type]
 			if !exists {
 				adp = &adapter.OpenAICompatibleAdapter{}
 			}
 			startTime := time.Now()
+			releaseLease := r.pool.acquireLease(cand, fallbackModel)
 			res, execErr := adp.Execute(ctx, r.client, cand, fallbackModel, req)
+			releaseLease()
 			dur := time.Since(startTime)
 			execErr = trace.Redact(execErr, redactSecrets...)
 			if execErr == nil {
-				applyToolCallRescue(res, req.Tools)
+				if isEmptyModelResult(res) && hasMoreFallback {
+					lastErr = fmt.Errorf("[%s] returned empty fallback response", cand.Name)
+					attempts = appendAttempt(attempts, cand.Name, fallbackModel, "empty_response", http.StatusOK, dur, nil)
+					log.Printf("[Router] empty fallback response from provider=%s model=%s, trying next candidate", cand.Name, fallbackModel)
+					continue
+				}
+				if _, deadTurn := applyToolCallRescue(res, req.Tools); deadTurn && hasMoreFallback {
+					if opts.wantTools {
+						r.pool.noteToolRejection(cand.Name, fallbackModel)
+					}
+					lastErr = fmt.Errorf("[%s] returned unparseable inline fallback tool call", cand.Name)
+					attempts = appendAttempt(attempts, cand.Name, fallbackModel, "dead_tool_call", http.StatusOK, dur, nil)
+					log.Printf("[Router] unparseable inline fallback tool call from provider=%s model=%s, trying next candidate", cand.Name, fallbackModel)
+					continue
+				}
+				r.pool.markSuccess(cand.Name, fallbackModel)
+				if opts.wantTools {
+					r.pool.clearToolRejections(cand.Name, fallbackModel)
+				}
 				attempts = appendAttempt(attempts, cand.Name, fallbackModel, "ok", http.StatusOK, dur, nil)
 				res.ProviderUsed = cand.Name
 				res.ExecutedModel = fallbackModel
@@ -1143,6 +1344,11 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 					})
 				}
 				return res, nil
+			}
+			if isToolRejectionError(execErr, opts.wantTools) {
+				r.pool.noteToolRejection(cand.Name, fallbackModel)
+			} else {
+				r.pool.markFailure(cand.Name, fallbackModel, execErr)
 			}
 			statusCode := metrics.ExtractHTTPStatusCode(execErr)
 			attempts = appendAttempt(attempts, cand.Name, fallbackModel, classifyAttemptOutcome(execErr), statusCode, dur, execErr)
@@ -1182,7 +1388,12 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 			targetModel = explicitModel
 		}
 	}
-	affinityKey := computeAffinityKey(req)
+	affinityKey, leadAffinityKey := computeAffinityKeys(req)
+	opts := routeOptions{
+		wantWebSearch:   requestHasWebSearch(req),
+		wantTools:       requestHasTools(req),
+		leadAffinityKey: leadAffinityKey,
+	}
 	var candidates []resolvedCandidate
 	var fromRoute bool
 	var err error
@@ -1201,7 +1412,7 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 			return nil, fmt.Errorf("target provider [%s] not found", req.TargetProvider)
 		}
 	} else {
-		candidates, fromRoute, err = r.resolveExecutionCandidates(cfg, targetModel, req.NoFallback, affinityKey)
+		candidates, fromRoute, err = r.resolveExecutionCandidatesForOptions(cfg, targetModel, req.NoFallback, affinityKey, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -1247,7 +1458,10 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 		var ttft time.Duration
 		emitted := false
 		chunksSent := 0
-		rescueStream := adapter.NewToolCallRescueStream(req.Tools, func(chunk model.StreamChunk) error {
+		verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
+		hasFallback := attempt+1 < len(candidates) || (!fromRoute && cfg.IsAutoFallbackEnabled() && len(r.getFallbackCandidates(cfg, tried, verifiedOnly)) > 0)
+		canFailover := hasFallback && req.TargetProvider == "" && !req.NoFallback && ctx.Err() == nil
+		rescueStream := adapter.NewStreamCommitRescue(req.Tools, canFailover, func(chunk model.StreamChunk) error {
 			hasPayload := chunk.Text != "" || chunk.ReasoningText != "" || len(chunk.ToolCalls) > 0
 			if hasPayload {
 				if ttft == 0 {
@@ -1268,7 +1482,7 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 			return rescueStream.OnChunk(chunk)
 		})
 		releaseLease()
-		canFailover := attempt+1 < len(candidates) && req.TargetProvider == "" && !req.NoFallback && ctx.Err() == nil
+		canFailover = canFailover && ctx.Err() == nil
 		deadTurn := false
 		if execErr == nil {
 			var finishErr error
@@ -1279,10 +1493,12 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 		}
 		dur := time.Since(startTime)
 		execErr = trace.Redact(execErr, redactSecrets...)
-		if execErr == nil {
-			r.pool.markSuccess(cand.Name, actualModel)
-		} else {
-			r.pool.markFailure(cand.Name, actualModel, execErr)
+		if execErr != nil {
+			if isToolRejectionError(execErr, opts.wantTools) {
+				r.pool.noteToolRejection(cand.Name, actualModel)
+			} else {
+				r.pool.markFailure(cand.Name, actualModel, execErr)
+			}
 		}
 		fields := map[string]interface{}{"attempt": attempt + 1, "provider": cand.Name, "model": actualModel, "duration_ms": dur.Milliseconds(), "ttft_ms": ttft.Milliseconds(), "success": execErr == nil}
 		if execErr != nil {
@@ -1297,14 +1513,23 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 
 		if execErr == nil {
 			if chunksSent == 0 && isEmptyModelResult(res) && canFailover {
+				lastErr = fmt.Errorf("[%s] returned empty stream response", cand.Name)
 				attempts = appendAttempt(attempts, cand.Name, actualModel, "empty_response", http.StatusOK, dur, nil)
 				log.Printf("[Router] empty stream response from provider=%s model=%s, trying next candidate", cand.Name, actualModel)
 				continue
 			}
 			if deadTurn && canFailover {
+				if opts.wantTools {
+					r.pool.noteToolRejection(cand.Name, actualModel)
+				}
+				lastErr = fmt.Errorf("[%s] returned unparseable inline stream tool call", cand.Name)
 				attempts = appendAttempt(attempts, cand.Name, actualModel, "dead_tool_call", http.StatusOK, dur, nil)
 				log.Printf("[Router] unparseable inline stream tool call from provider=%s model=%s, trying next candidate", cand.Name, actualModel)
 				continue
+			}
+			r.pool.markSuccess(cand.Name, actualModel)
+			if opts.wantTools {
+				r.pool.clearToolRejections(cand.Name, actualModel)
 			}
 			attempts = appendAttempt(attempts, cand.Name, actualModel, "ok", http.StatusOK, dur, nil)
 			res.ProviderUsed = cand.Name
@@ -1356,7 +1581,8 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 				log.Printf("[Router] stream rate limited (429) on provider=%s model=%s, retrying with model=%s", cand.Name, actualModel, altModel)
 				startTime2 := time.Now()
 				var ttft2 time.Duration
-				rescueStream2 := adapter.NewToolCallRescueStream(req.Tools, func(chunk model.StreamChunk) error {
+				hasAfterInProv := attempt+1 < len(candidates) || len(r.getFallbackCandidates(cfg, tried, verifiedOnly)) > 0
+				rescueStream2 := adapter.NewStreamCommitRescue(req.Tools, hasAfterInProv, func(chunk model.StreamChunk) error {
 					hasPayload := chunk.Text != "" || chunk.ReasoningText != "" || len(chunk.ToolCalls) > 0
 					if hasPayload {
 						if ttft2 == 0 {
@@ -1370,10 +1596,12 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 					}
 					return nil
 				})
+				releaseLease2 := r.pool.acquireLease(cand, altModel)
 				res2, execErr2 := adp.ExecuteStream(ctx, r.client, cand, altModel, req, func(chunk model.StreamChunk) error {
 					chunk.ProviderUsed = cand.Name
 					return rescueStream2.OnChunk(chunk)
 				})
+				releaseLease2()
 				if execErr2 == nil {
 					if _, _, finishErr := rescueStream2.Finish(res2, false); finishErr != nil {
 						execErr2 = finishErr
@@ -1382,6 +1610,10 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 				dur2 := time.Since(startTime2)
 				execErr2 = trace.Redact(execErr2, redactSecrets...)
 				if execErr2 == nil {
+					r.pool.markSuccess(cand.Name, altModel)
+					if opts.wantTools {
+						r.pool.clearToolRejections(cand.Name, altModel)
+					}
 					attempts = appendAttempt(attempts, cand.Name, altModel, "ok", http.StatusOK, dur2, nil)
 					res2.ProviderUsed = cand.Name
 					res2.ExecutedModel = altModel
@@ -1404,6 +1636,11 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 						})
 					}
 					return res2, nil
+				}
+				if isToolRejectionError(execErr2, opts.wantTools) {
+					r.pool.noteToolRejection(cand.Name, altModel)
+				} else {
+					r.pool.markFailure(cand.Name, altModel, execErr2)
 				}
 				statusCode2 := metrics.ExtractHTTPStatusCode(execErr2)
 				attempts = appendAttempt(attempts, cand.Name, altModel, classifyAttemptOutcome(execErr2), statusCode2, dur2, execErr2)
@@ -1430,18 +1667,15 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 
 	if !fromRoute && !req.NoFallback && cfg.IsAutoFallbackEnabled() && req.TargetProvider == "" && ctx.Err() == nil {
 		verifiedOnly := strings.EqualFold(originalRequestedModel, "auto")
-		for _, cand := range r.getFallbackCandidates(cfg, tried, verifiedOnly) {
-			tried[cand.Name] = true
-			fallbackModel := ""
-			if verifiedOnly {
-				var ok bool
-				fallbackModel, ok = r.getVerifiedFallbackAvailableModel(cfg, cand)
-				if !ok {
-					continue
-				}
-			} else {
-				fallbackModel = r.getCheapFallbackModel(cfg, cand)
+		fallbackCands := r.getFallbackCandidatesForOptions(cfg, tried, verifiedOnly, opts)
+		for fbIdx, fb := range fallbackCands {
+			if ctx.Err() != nil {
+				break
 			}
+			cand := fb.Provider
+			fallbackModel := fb.Model
+			tried[cand.Name] = true
+			hasMoreFallback := fbIdx+1 < len(fallbackCands) && ctx.Err() == nil
 			log.Printf("[Router] primary stream candidate failed (%v), failing over to provider=%s model=%s", lastErr, cand.Name, fallbackModel)
 			adp, exists := r.adapters[cand.Type]
 			if !exists {
@@ -1450,7 +1684,8 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 			startTime := time.Now()
 			var ttft time.Duration
 			emitted := false
-			rescueStreamFB := adapter.NewToolCallRescueStream(req.Tools, func(chunk model.StreamChunk) error {
+			chunksSent := 0
+			rescueStreamFB := adapter.NewStreamCommitRescue(req.Tools, hasMoreFallback, func(chunk model.StreamChunk) error {
 				hasPayload := chunk.Text != "" || chunk.ReasoningText != "" || len(chunk.ToolCalls) > 0
 				if hasPayload {
 					if ttft == 0 {
@@ -1464,18 +1699,43 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 				}
 				return nil
 			})
+			releaseLease := r.pool.acquireLease(cand, fallbackModel)
 			res, execErr := adp.ExecuteStream(ctx, r.client, cand, fallbackModel, req, func(chunk model.StreamChunk) error {
+				chunksSent++
 				chunk.ProviderUsed = cand.Name
 				return rescueStreamFB.OnChunk(chunk)
 			})
+			releaseLease()
+			deadTurn := false
 			if execErr == nil {
-				if _, _, finishErr := rescueStreamFB.Finish(res, false); finishErr != nil {
+				var finishErr error
+				_, deadTurn, finishErr = rescueStreamFB.Finish(res, hasMoreFallback)
+				if finishErr != nil {
 					execErr = finishErr
 				}
 			}
 			dur := time.Since(startTime)
 			execErr = trace.Redact(execErr, redactSecrets...)
 			if execErr == nil {
+				if chunksSent == 0 && isEmptyModelResult(res) && hasMoreFallback {
+					lastErr = fmt.Errorf("[%s] returned empty fallback stream response", cand.Name)
+					attempts = appendAttempt(attempts, cand.Name, fallbackModel, "empty_response", http.StatusOK, dur, nil)
+					log.Printf("[Router] empty fallback stream response from provider=%s model=%s, trying next candidate", cand.Name, fallbackModel)
+					continue
+				}
+				if deadTurn && hasMoreFallback {
+					if opts.wantTools {
+						r.pool.noteToolRejection(cand.Name, fallbackModel)
+					}
+					lastErr = fmt.Errorf("[%s] returned unparseable inline fallback stream tool call", cand.Name)
+					attempts = appendAttempt(attempts, cand.Name, fallbackModel, "dead_tool_call", http.StatusOK, dur, nil)
+					log.Printf("[Router] unparseable inline fallback stream tool call from provider=%s model=%s, trying next candidate", cand.Name, fallbackModel)
+					continue
+				}
+				r.pool.markSuccess(cand.Name, fallbackModel)
+				if opts.wantTools {
+					r.pool.clearToolRejections(cand.Name, fallbackModel)
+				}
 				attempts = appendAttempt(attempts, cand.Name, fallbackModel, "ok", http.StatusOK, dur, nil)
 				res.ProviderUsed = cand.Name
 				res.ExecutedModel = fallbackModel
@@ -1498,6 +1758,11 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 					})
 				}
 				return res, nil
+			}
+			if isToolRejectionError(execErr, opts.wantTools) {
+				r.pool.noteToolRejection(cand.Name, fallbackModel)
+			} else {
+				r.pool.markFailure(cand.Name, fallbackModel, execErr)
 			}
 			statusCode := metrics.ExtractHTTPStatusCode(execErr)
 			attempts = appendAttempt(attempts, cand.Name, fallbackModel, classifyAttemptOutcome(execErr), statusCode, dur, execErr)
