@@ -11,6 +11,7 @@ import {
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   Check,
@@ -42,6 +43,7 @@ interface RoutesPageProps {
   onNotify?: (text: string, type?: 'success' | 'info' | 'error') => void
   onNavigateToPlayground?: (modelId: string) => void
   onNavigateToProviders?: () => void
+  refreshNonce?: number
 }
 
 interface DraftTarget {
@@ -59,6 +61,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   onNotify,
   onNavigateToPlayground,
   onNavigateToProviders,
+  refreshNonce,
 }) => {
   const { t } = useTranslation()
 
@@ -80,6 +83,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingOriginalId, setEditingOriginalId] = useState<string | null>(null)
   const [editingBuiltin, setEditingBuiltin] = useState(false)
+  const [draftMode, setDraftMode] = useState<'scene' | 'redirect'>('scene')
   const [draftId, setDraftId] = useState('')
   const [draftDescription, setDraftDescription] = useState('')
   const [draftStrategy, setDraftStrategy] = useState<'auto_pool' | 'priority' | 'round_robin'>('priority')
@@ -119,7 +123,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
 
   useEffect(() => {
     void loadData()
-  }, [loadData])
+  }, [loadData, refreshNonce])
 
   const providers: ProviderConfig[] = useMemo(() => config?.providers || [], [config])
   const activeProviderSet = useMemo(() => {
@@ -130,11 +134,21 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     return new Set(config.active_providers.map((n) => n.toLowerCase()))
   }, [config, providers])
 
+  const getAvailableModelsOfProvider = useCallback((p: ProviderConfig): string[] => {
+    return (p.models || []).filter((m) => {
+      const trimmed = m.trim()
+      if (!trimmed) return false
+      const st = p.model_status?.[trimmed]
+      return st === undefined || st.available !== false
+    })
+  }, [])
+
   const allLocalModels = useMemo(() => {
     const seen = new Set<string>()
     const list: string[] = []
     for (const p of providers) {
-      for (const m of p.models || []) {
+      if (!activeProviderSet.has(p.name.toLowerCase())) continue
+      for (const m of getAvailableModelsOfProvider(p)) {
         const trimmed = m.trim()
         if (!trimmed || seen.has(trimmed)) continue
         seen.add(trimmed)
@@ -142,21 +156,36 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
       }
     }
     return list.sort((a, b) => a.localeCompare(b))
+  }, [providers, activeProviderSet, getAvailableModelsOfProvider])
+
+  const realModelLowerSet = useMemo(() => {
+    const set = new Set<string>()
+    for (const p of providers) {
+      for (const m of p.models || []) {
+        const trimmed = m.trim()
+        if (trimmed) set.add(trimmed.toLowerCase())
+      }
+    }
+    return set
   }, [providers])
 
-  const realModelLowerSet = useMemo(
-    () => new Set(allLocalModels.map((m) => m.toLowerCase())),
-    [allLocalModels]
-  )
-
   const getModelsForProvider = useCallback(
-    (providerName: string): string[] => {
-      if (!providerName) return allLocalModels
+    (providerName: string, currentModel?: string): string[] => {
+      if (!providerName) {
+        if (currentModel && !allLocalModels.includes(currentModel)) {
+          return [currentModel, ...allLocalModels]
+        }
+        return allLocalModels
+      }
       const prov = providers.find((p) => p.name.toLowerCase() === providerName.toLowerCase())
-      if (!prov || !prov.models) return []
-      return [...prov.models]
+      if (!prov || !prov.models) return currentModel ? [currentModel] : []
+      const avail = getAvailableModelsOfProvider(prov)
+      if (currentModel && !avail.includes(currentModel)) {
+        return [currentModel, ...avail]
+      }
+      return avail
     },
-    [allLocalModels, providers]
+    [allLocalModels, providers, getAvailableModelsOfProvider]
   )
 
   const autoRoute = useMemo(() => routes.find((r) => r.builtin) || null, [routes])
@@ -209,19 +238,19 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     }
   }
 
-  const openCreateDrawer = (preset?: { id: string; description: string }) => {
+  const openCreateDrawer = (mode: 'scene' | 'redirect' = 'scene') => {
     setEditingOriginalId(null)
     setEditingBuiltin(false)
-    setDraftId(preset?.id || '')
-    setDraftDescription(preset?.description || '')
+    setDraftMode(mode)
+    setDraftId('')
+    setDraftDescription('')
     setDraftStrategy('priority')
     setDraftEnabled(true)
-    const defaultFirstModel = allLocalModels[0] || ''
     setDraftTargets([
       {
         uid: nextTargetUid(),
         provider: '',
-        model: defaultFirstModel,
+        model: '',
         enabled: true,
       },
     ])
@@ -232,6 +261,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const openEditDrawer = (item: RouteStatusItem) => {
     setEditingOriginalId(item.id)
     setEditingBuiltin(item.builtin)
+    setDraftMode(item.overrides_model ? 'redirect' : 'scene')
     setDraftId(item.id)
     setDraftDescription(item.description || '')
     setDraftStrategy(
@@ -252,7 +282,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
       mapped.push({
         uid: nextTargetUid(),
         provider: '',
-        model: allLocalModels[0] || '',
+        model: '',
         enabled: true,
       })
     }
@@ -494,7 +524,11 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           <span>{t('routes.v1_models_hint')}</span>
         </div>
 
-        {filteredRoutes.length === 0 ? (
+        {loading && routes.length === 0 ? (
+          <div className="bg-panel rounded-2xl border border-slate-200/80 p-8 text-center text-xs text-label-slate-400">
+            {t('common.loading')}
+          </div>
+        ) : filteredRoutes.length === 0 ? (
           <div className="bg-panel rounded-2xl border border-dashed border-slate-300/90 p-8 text-center space-y-2">
             <h4 className="text-sm font-bold text-label-slate-800">{t('routes.empty_search_title')}</h4>
             <p className="text-xs text-label-slate-500">{t('routes.empty_search_desc')}</p>
@@ -799,57 +833,75 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           </div>
         )}
 
-        {/* Quick starter strip when no custom routes exist yet */}
-        {customRouteCount === 0 && !search.trim() && (
-          <div className="bg-panel rounded-2xl border border-dashed border-slate-300/90 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-violet-50 border border-violet-100 text-label-violet-600 flex items-center justify-center shrink-0">
-                <GitBranch className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-label-slate-800">{t('routes.quick_add_title')}</div>
-                <p className="text-[11px] text-label-slate-500">{t('routes.empty_desc')}</p>
-              </div>
+        {/* macOS-style grouped custom route starter cards when no custom routes exist yet */}
+        {customRouteCount === 0 && !search.trim() && !loading && (
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-semibold text-label-slate-500">
+                {t('routes.custom_section_title')}
+              </span>
+              <span className="text-[11px] text-label-slate-400">
+                {t('routes.custom_section_hint')}
+              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() =>
-                  openCreateDrawer({
-                    id: 'coding',
-                    description: t('routes.preset_coding_desc'),
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-violet-50 border border-slate-200 hover:border-violet-200 text-xs font-medium text-label-slate-700 hover:text-label-violet-700 transition-colors cursor-pointer"
+                onClick={() => openCreateDrawer('scene')}
+                className="group bg-panel rounded-2xl border border-slate-200/80 hover:border-violet-300/90 hover:shadow-sm p-4 text-left transition-all cursor-pointer flex flex-col justify-between gap-3"
               >
-                <Plus className="w-3 h-3" />
-                <span className="font-mono">coding</span>
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-violet-50 border border-violet-200/70 text-label-violet-600 flex items-center justify-center shrink-0 group-hover:bg-violet-100/70 transition-colors">
+                    <GitBranch className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-label-slate-900">
+                        {t('routes.card_scene_title')}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-label-slate-400 group-hover:text-label-violet-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </div>
+                    <p className="text-[11.5px] text-label-slate-500 mt-1 leading-relaxed">
+                      {t('routes.card_scene_desc')}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pt-2.5 border-t border-slate-100 text-[11px] text-label-slate-400">
+                  <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-label-slate-500 text-[10px] font-medium shrink-0">
+                    {t('routes.badge_example')}
+                  </span>
+                  <span className="font-mono truncate">coding · fast · reasoning</span>
+                </div>
               </button>
+
               <button
                 type="button"
-                onClick={() =>
-                  openCreateDrawer({
-                    id: 'fast',
-                    description: t('routes.preset_fast_desc'),
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-violet-50 border border-slate-200 hover:border-violet-200 text-xs font-medium text-label-slate-700 hover:text-label-violet-700 transition-colors cursor-pointer"
+                onClick={() => openCreateDrawer('redirect')}
+                className="group bg-panel rounded-2xl border border-slate-200/80 hover:border-sky-300/90 hover:shadow-sm p-4 text-left transition-all cursor-pointer flex flex-col justify-between gap-3"
               >
-                <Plus className="w-3 h-3" />
-                <span className="font-mono">fast</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  openCreateDrawer({
-                    id: 'claude-sonnet-4-6',
-                    description: t('routes.preset_override_desc'),
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-violet-50 border border-slate-200 hover:border-violet-200 text-xs font-medium text-label-slate-700 hover:text-label-violet-700 transition-colors cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                <span className="font-mono">claude-sonnet-4-6</span>
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-sky-50 border border-sky-200/70 text-label-sky-600 flex items-center justify-center shrink-0 group-hover:bg-sky-100/70 transition-colors">
+                    <ArrowLeftRight className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-label-slate-900">
+                        {t('routes.card_redirect_title')}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-label-slate-400 group-hover:text-label-sky-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </div>
+                    <p className="text-[11.5px] text-label-slate-500 mt-1 leading-relaxed">
+                      {t('routes.card_redirect_desc')}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pt-2.5 border-t border-slate-100 text-[11px] text-label-slate-400">
+                  <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-label-slate-500 text-[10px] font-medium shrink-0">
+                    {t('routes.badge_example')}
+                  </span>
+                  <span className="font-mono truncate">claude-sonnet-4-6 → gemini-2.5-pro</span>
+                </div>
               </button>
             </div>
           </div>
@@ -990,9 +1042,17 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           {/* Drawer Header */}
           <div className="px-6 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-violet-50 border border-violet-200/80 flex items-center justify-center shrink-0">
+              <div
+                className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                  !editingBuiltin && draftMode === 'redirect'
+                    ? 'bg-sky-50 border-sky-200/80'
+                    : 'bg-violet-50 border-violet-200/80'
+                }`}
+              >
                 {editingBuiltin ? (
                   <Sparkles className="w-4 h-4 text-label-violet-600" />
+                ) : draftMode === 'redirect' ? (
+                  <ArrowLeftRight className="w-4 h-4 text-label-sky-600" />
                 ) : (
                   <GitBranch className="w-4 h-4 text-label-violet-600" />
                 )}
@@ -1006,7 +1066,11 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                     : t('routes.drawer_new_title')}
                 </h3>
                 <p className="text-[11px] text-label-slate-500 truncate">
-                  {editingBuiltin ? t('routes.drawer_auto_subtitle') : t('routes.drawer_custom_subtitle')}
+                  {editingBuiltin
+                    ? t('routes.drawer_auto_subtitle')
+                    : draftMode === 'redirect'
+                    ? t('routes.drawer_redirect_subtitle')
+                    : t('routes.drawer_custom_subtitle')}
                 </p>
               </div>
             </div>
@@ -1028,18 +1092,63 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
               </div>
             )}
 
+            {/* macOS Segmented Mode Switcher when creating a new custom route */}
+            {!editingBuiltin && !editingOriginalId && (
+              <div
+                role="tablist"
+                aria-label={t('routes.drawer_mode_aria')}
+                className="inline-grid grid-cols-2 w-full p-[2px] h-[32px] rounded-[9px] bg-slate-200/75 dark:bg-canvas/90 ring-1 ring-inset ring-black/[0.05] dark:ring-white/[0.06] select-none"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={draftMode === 'scene'}
+                  onClick={() => setDraftMode('scene')}
+                  className={`w-full h-full inline-flex items-center justify-center gap-1.5 rounded-[7px] text-xs font-medium leading-none transition-all duration-150 cursor-pointer ${
+                    draftMode === 'scene'
+                      ? 'bg-white dark:bg-slate-100 text-label-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.09),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.12)]'
+                      : 'text-label-slate-500 dark:text-zinc-400 hover:text-label-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-label-violet-600" />
+                  <span>{t('routes.mode_scene')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={draftMode === 'redirect'}
+                  onClick={() => setDraftMode('redirect')}
+                  className={`w-full h-full inline-flex items-center justify-center gap-1.5 rounded-[7px] text-xs font-medium leading-none transition-all duration-150 cursor-pointer ${
+                    draftMode === 'redirect'
+                      ? 'bg-white dark:bg-slate-100 text-label-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.09),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.12)]'
+                      : 'text-label-slate-500 dark:text-zinc-400 hover:text-label-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-label-sky-600" />
+                  <span>{t('routes.mode_redirect')}</span>
+                </button>
+              </div>
+            )}
+
             {/* Route ID & Description */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label className="block font-semibold text-label-slate-700 mb-1">
-                  {t('routes.lbl_route_id')}
+                  {!editingBuiltin && draftMode === 'redirect'
+                    ? t('routes.lbl_redirect_source')
+                    : t('routes.lbl_route_id')}
                 </label>
                 <input
                   type="text"
+                  data-initial-focus={!editingBuiltin && !editingOriginalId ? '' : undefined}
                   value={draftId}
                   disabled={editingBuiltin}
                   onChange={(e) => setDraftId(e.target.value)}
-                  placeholder={t('routes.ph_route_id')}
+                  placeholder={
+                    !editingBuiltin && draftMode === 'redirect'
+                      ? t('routes.ph_redirect_source')
+                      : t('routes.ph_scene_id')
+                  }
                   className={`w-full px-3 py-2 rounded-xl border font-mono text-xs focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-400 ${
                     editingBuiltin
                       ? 'bg-slate-100 border-slate-200 text-label-slate-500 cursor-not-allowed'
@@ -1052,9 +1161,41 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                   </p>
                 ) : (
                   <p className="text-[11px] text-label-slate-400 mt-1">
-                    {editingBuiltin ? t('routes.hint_auto_id_locked') : t('routes.hint_route_id')}
+                    {editingBuiltin
+                      ? t('routes.hint_auto_id_locked')
+                      : draftMode === 'redirect'
+                      ? t('routes.hint_redirect_source')
+                      : t('routes.hint_route_id')}
                   </p>
                 )}
+                {!editingBuiltin && !editingOriginalId && draftMode === 'scene' && (() => {
+                  const existingIds = new Set(routes.map((r) => r.id.toLowerCase()))
+                  const availableIdeas = (['coding', 'fast', 'reasoning'] as const).filter(
+                    (idea) => !existingIds.has(idea)
+                  )
+                  if (availableIdeas.length === 0) return null
+                  return (
+                    <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                      <span className="text-[10.5px] text-label-slate-400">
+                        {t('routes.suggested_names_label')}
+                      </span>
+                      {availableIdeas.map((idea) => (
+                        <button
+                          key={idea}
+                          type="button"
+                          onClick={() => setDraftId(idea)}
+                          className={`px-1.5 py-0.5 rounded-md font-mono text-[10.5px] transition-colors cursor-pointer ${
+                            draftId === idea
+                              ? 'bg-violet-100 text-label-violet-700 font-semibold'
+                              : 'bg-slate-100 hover:bg-violet-50 text-label-slate-500 hover:text-label-violet-700'
+                          }`}
+                        >
+                          {idea}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                })()}
               </div>
 
               <div>
@@ -1242,7 +1383,10 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <label className="font-semibold text-label-slate-700">
-                      {t('routes.lbl_targets')} ({draftTargets.length})
+                      {!editingBuiltin && draftMode === 'redirect'
+                        ? t('routes.lbl_redirect_targets')
+                        : t('routes.lbl_targets')}{' '}
+                      ({draftTargets.length})
                     </label>
                     <p className="text-[11px] text-label-slate-400">
                       {t('routes.hint_targets')}
@@ -1271,17 +1415,18 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
 
                 <div className="space-y-2.5">
                   {draftTargets.map((tgt, idx) => {
-                    const modelSuggestions = getModelsForProvider(tgt.provider)
+                    const modelSuggestions = getModelsForProvider(tgt.provider, tgt.model)
                     const providerSelectOptions = [
                       { value: '', label: t('routes.any_provider_opt') },
                       ...providers.map((p) => {
                         const isActive = activeProviderSet.has(p.name.toLowerCase())
+                        const availCount = getAvailableModelsOfProvider(p).length
                         return {
                           value: p.name,
                           label: p.name,
                           subLabel: !isActive
                             ? t('routes.provider_inactive_tag')
-                            : `${(p.models || []).length}`,
+                            : `${availCount}`,
                         }
                       }),
                     ]

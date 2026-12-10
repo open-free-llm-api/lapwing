@@ -210,15 +210,8 @@ func buildRouteModelEntry(item RouteStatusItem, now int64, activeProviders []str
 	providers := make([]string, 0)
 	seen := make(map[string]bool)
 	if item.Builtin && item.Strategy == config.RouteStrategyAutoPool {
-		for _, ap := range activeProviders {
-			if !seen[ap] {
-				seen[ap] = true
-				providers = append(providers, ap)
-			}
-		}
-	} else {
 		for _, t := range item.Targets {
-			if !t.Enabled {
+			if !t.Enabled || (item.Available && !t.Available) {
 				continue
 			}
 			for _, mp := range t.MatchedProviders {
@@ -228,6 +221,25 @@ func buildRouteModelEntry(item RouteStatusItem, now int64, activeProviders []str
 				}
 			}
 			if len(t.MatchedProviders) == 0 && t.Provider != "" && !seen[t.Provider] {
+				seen[t.Provider] = true
+				providers = append(providers, t.Provider)
+			}
+		}
+	} else {
+		for _, t := range item.Targets {
+			if !t.Enabled {
+				continue
+			}
+			if item.Available && !t.Available {
+				continue
+			}
+			for _, mp := range t.MatchedProviders {
+				if !seen[mp] {
+					seen[mp] = true
+					providers = append(providers, mp)
+				}
+			}
+			if !item.Available && len(t.MatchedProviders) == 0 && t.Provider != "" && !seen[t.Provider] {
 				seen[t.Provider] = true
 				providers = append(providers, t.Provider)
 			}
@@ -336,11 +348,10 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.configWriteMu.Lock()
-		defer s.configWriteMu.Unlock()
-
 		curCfg := s.GetConfig()
 		for _, existing := range curCfg.Routes {
 			if strings.EqualFold(strings.TrimSpace(existing.ID), incoming.ID) {
+				s.configWriteMu.Unlock()
 				writeJSONError(w, http.StatusConflict, fmt.Sprintf("route id %q already exists", incoming.ID))
 				return
 			}
@@ -349,10 +360,12 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 		next := append([]config.RouteConfig{}, curCfg.Routes...)
 		next = append(next, incoming)
 		updated, err := s.persistRoutes(next)
+		s.configWriteMu.Unlock()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.syncConfiguredAgents(updated)
 		s.trackRouteSaved(incoming.EffectiveStrategy(), len(incoming.Targets))
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -390,8 +403,6 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.configWriteMu.Lock()
-		defer s.configWriteMu.Unlock()
-
 		curCfg := s.GetConfig()
 		next := make([]config.RouteConfig, 0, len(curCfg.Routes)+1)
 		replaced := false
@@ -402,6 +413,7 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if strings.EqualFold(strings.TrimSpace(existing.ID), incoming.ID) {
+				s.configWriteMu.Unlock()
 				writeJSONError(w, http.StatusConflict, fmt.Sprintf("route id %q already exists", incoming.ID))
 				return
 			}
@@ -411,16 +423,19 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 			if incoming.IsAuto() {
 				next = append([]config.RouteConfig{incoming}, next...)
 			} else {
+				s.configWriteMu.Unlock()
 				writeJSONError(w, http.StatusNotFound, fmt.Sprintf("route %q not found", origID))
 				return
 			}
 		}
 
 		updated, err := s.persistRoutes(next)
+		s.configWriteMu.Unlock()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.syncConfiguredAgents(updated)
 		s.trackRouteSaved(incoming.EffectiveStrategy(), len(incoming.Targets))
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": "ok",
@@ -440,8 +455,6 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.configWriteMu.Lock()
-		defer s.configWriteMu.Unlock()
-
 		curCfg := s.GetConfig()
 		next := make([]config.RouteConfig, 0, len(curCfg.Routes))
 		removed := false
@@ -453,15 +466,18 @@ func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
 			next = append(next, existing)
 		}
 		if !removed {
+			s.configWriteMu.Unlock()
 			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("route %q not found", id))
 			return
 		}
 
 		updated, err := s.persistRoutes(next)
+		s.configWriteMu.Unlock()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.syncConfiguredAgents(updated)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status": "ok",
 			"routes": s.currentRoutesStatus(updated),

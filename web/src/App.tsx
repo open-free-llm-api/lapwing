@@ -200,6 +200,8 @@ export const App: React.FC = () => {
     }
   }, [])
 
+  const lastFocusRefreshRef = useRef<number>(0)
+
   useEffect(() => {
     loadGlobalData()
     const timer = setInterval(loadGlobalData, 15000)
@@ -210,6 +212,12 @@ export const App: React.FC = () => {
       void api.getCloudStatus().then((res) => {
         if (res) setCloudSession(res)
       }).catch(() => {})
+      const now = Date.now()
+      if (now - lastFocusRefreshRef.current >= 3000) {
+        lastFocusRefreshRef.current = now
+        void loadGlobalData()
+        setCloudRefreshNonce((n) => n + 1)
+      }
     }
     window.addEventListener('focus', onFocus)
     return () => {
@@ -322,6 +330,7 @@ export const App: React.FC = () => {
             const res = await api.confirmDeepLink(pendingDeepLink!.id, apiKey)
             setPendingDeepLink(null)
             await loadGlobalData()
+            setCloudRefreshNonce((n) => n + 1)
             showToast(t('cloud.deeplink_imported', { name: res.name }), 'success')
             setCurrentTab('providers')
           } catch (err: any) {
@@ -428,6 +437,7 @@ export const App: React.FC = () => {
               openEditNonce={providerOpenEditNonce}
               onEditNonceConsumed={() => setProviderOpenEditNonce(0)}
               cloudRefreshNonce={cloudRefreshNonce}
+              onConfigSaved={loadGlobalData}
               onOpenCloudImport={(mode) => openCloudImport(mode)}
               onNotify={showToast}
               onNavigateTab={(tab, extra) => {
@@ -448,8 +458,10 @@ export const App: React.FC = () => {
           {currentTab === 'models' && (
             <ModelsPage
               defaultModel={defaultModel}
+              refreshNonce={cloudRefreshNonce}
               onSetDefaultModel={handleSetDefaultModel}
               onNavigateToPlayground={(modelId) => {
+                setPlaygroundProvider('')
                 setPlaygroundModel(modelId)
                 setCurrentTab('playground')
               }}
@@ -474,6 +486,7 @@ export const App: React.FC = () => {
           {currentTab === 'routes' && (
             <RoutesPage
               onConfigSaved={loadGlobalData}
+              refreshNonce={cloudRefreshNonce}
               onNotify={showToast}
               onNavigateToProviders={() => setCurrentTab('providers')}
               onNavigateToPlayground={(modelId) => {
@@ -484,13 +497,18 @@ export const App: React.FC = () => {
             />
           )}
           {currentTab === 'agents' && (
-            <AgentsPage onNavigateTab={(tab) => setCurrentTab(tab as TabType)} />
+            <AgentsPage
+              onNavigateTab={(tab) => setCurrentTab(tab as TabType)}
+              refreshNonce={cloudRefreshNonce}
+              onAgentStateChanged={loadGlobalData}
+            />
           )}
           {currentTab === 'logs' && <LogsPage initialProvider={logsProviderId} />}
           {currentTab === 'playground' && (
             <PlaygroundPage
               initialModel={playgroundModel}
               initialProvider={playgroundProvider}
+              refreshNonce={cloudRefreshNonce}
               onInitialModelConsumed={() => {
                 setPlaygroundModel('')
                 setPlaygroundProvider('')

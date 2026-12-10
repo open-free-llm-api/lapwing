@@ -9,6 +9,7 @@ interface PlaygroundPageProps {
   initialModel?: string
   initialProvider?: string
   onInitialModelConsumed?: () => void
+  refreshNonce?: number
 }
 
 interface ModelOption {
@@ -17,9 +18,15 @@ interface ModelOption {
   status?: 'available' | 'offline'
   latency_ms?: number
   isRoute?: boolean
+  isAuto?: boolean
 }
 
-export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, initialProvider, onInitialModelConsumed }) => {
+export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({
+  initialModel,
+  initialProvider,
+  onInitialModelConsumed,
+  refreshNonce,
+}) => {
   const { t } = useTranslation()
   const [activeApiTab, setActiveApiTab] = useState<'chat' | 'responses' | 'models'>('chat')
   const [model, setModel] = useState(initialModel || '')
@@ -50,6 +57,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
   const [filterStatus, setFilterStatus] = useState<'available' | 'all' | 'offline'>('available')
   const [modelSearch, setModelSearch] = useState<string>('')
   const [providerOptions, setProviderOptions] = useState<string[]>([])
+  const [providerLabels, setProviderLabels] = useState<Record<string, string>>({})
   const [catalogLoaded, setCatalogLoaded] = useState(false)
 
   useEffect(() => {
@@ -76,28 +84,36 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
       .then(([mRes, cRes]) => {
         if (!active) return
         const provMap: Record<string, boolean> = {}
+        const labelMap: Record<string, string> = {}
         const cfgProviders = cRes?.config?.providers || []
         const activeList = cRes?.config?.active_providers
+        const activeLowerSet = activeList ? new Set(activeList.map((n: string) => n.toLowerCase())) : null
         if (cRes?.config?.providers) {
           cfgProviders.forEach((p: any) => {
             provMap[p.name] = true
+            if (p.label) labelMap[p.name] = p.label
           })
           setProviderOptions(cfgProviders.map((p: any) => p.name))
+          setProviderLabels(labelMap)
         }
 
         if (mRes && Array.isArray(mRes.data)) {
           const list: ModelOption[] = mRes.data.map((m: any) => {
-            const provs = m.providers && m.providers.length > 0 ? m.providers : [m.owned_by || 'auto']
-            provs.forEach((p: string) => {
-              provMap[p] = true
-            })
+            const isAuto = Boolean(m.is_auto || m.id === 'auto')
+            const isRoute = Boolean(m.is_route || isAuto)
+            const provs = m.providers && m.providers.length > 0 ? m.providers : isAuto ? ['auto'] : [m.owned_by || 'auto']
+            if (!isAuto) {
+              provs.forEach((p: string) => {
+                if (p && p !== 'auto') provMap[p] = true
+              })
+            }
 
             const isAvail = m.available !== false
             let minLatency = m.latency_ms && m.latency_ms > 0 ? m.latency_ms : undefined
 
             for (const p of cfgProviders) {
               const provActive =
-                activeList === null || activeList === undefined ? true : activeList.includes(p.name)
+                activeLowerSet === null ? true : activeLowerSet.has(String(p.name || '').toLowerCase())
               if (!provActive) continue
               if (provs.includes(p.name) && p.model_status?.[m.id] !== undefined) {
                 const st = p.model_status[m.id]
@@ -114,7 +130,8 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
               providers: provs,
               status: isAvail ? 'available' : 'offline',
               latency_ms: minLatency,
-              isRoute: Boolean(m.is_route || m.is_auto),
+              isRoute,
+              isAuto,
             }
           })
 
@@ -131,8 +148,8 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
               setModel(initialModel)
             } else {
               const provModel =
-                list.find((m) => m.providers.includes(initialProvider) && m.status === 'available') ||
-                list.find((m) => m.providers.includes(initialProvider))
+                list.find((m) => !m.isRoute && m.providers.includes(initialProvider) && m.status === 'available') ||
+                list.find((m) => !m.isRoute && m.providers.includes(initialProvider))
               if (provModel) {
                 setModel(provModel.id)
               }
@@ -153,7 +170,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
                 return prev
               }
               const firstAvail =
-                list.find((m) => m.id !== 'auto' && m.status === 'available') ||
+                list.find((m) => !m.isAuto && m.status === 'available') ||
                 list.find((m) => m.status === 'available') ||
                 list[0]
               return firstAvail ? firstAvail.id : ''
@@ -167,12 +184,13 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
     return () => {
       active = false
     }
-  }, [initialModel])
+  }, [initialModel, initialProvider, refreshNonce])
 
   const statusCounts = useMemo(() => {
-    const available = modelsList.filter((m) => m.status === 'available').length
-    const offline = modelsList.filter((m) => m.status === 'offline').length
-    return { available, all: modelsList.length, offline }
+    const countable = modelsList.filter((m) => !m.isAuto)
+    const available = countable.filter((m) => m.status === 'available').length
+    const offline = countable.filter((m) => m.status === 'offline').length
+    return { available, all: countable.length, offline }
   }, [modelsList])
 
   const statusFilteredModels = useMemo(() => {
@@ -182,8 +200,11 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
   const providerCounts = useMemo(() => {
     const map: Record<string, number> = {}
     statusFilteredModels.forEach((m) => {
+      if (m.isRoute) return
       m.providers.forEach((p) => {
-        map[p] = (map[p] || 0) + 1
+        if (p && p !== 'auto') {
+          map[p] = (map[p] || 0) + 1
+        }
       })
     })
     return map
@@ -200,17 +221,78 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
   // Reset provider to auto for virtual routes or when the newly selected model is not served by the previous provider.
   useEffect(() => {
     if (selectedProvider !== 'auto' && (currentModelObj?.isRoute || !currentProviders.includes(selectedProvider))) {
-      setSelectedProvider('auto')
+      setSelectedProvider(
+        filterProvider !== 'all' && !currentModelObj?.isRoute && currentProviders.includes(filterProvider)
+          ? filterProvider
+          : 'auto'
+      )
     }
-  }, [model, currentModelObj, currentProviders, selectedProvider])
+  }, [model, currentModelObj, currentProviders, selectedProvider, filterProvider])
+
+  const matchesProviderQuery = (provName: string, q: string): boolean => {
+    if (!q) return false
+    const lowerProv = provName.toLowerCase()
+    const lowerLabel = (providerLabels[provName] || '').toLowerCase()
+    return lowerProv.includes(q) || (lowerLabel !== '' && lowerLabel.includes(q))
+  }
 
   const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase()
+    const scopedToChannel = filterProvider !== 'all'
     return statusFilteredModels.filter((m) => {
-      const matchSearch = !modelSearch.trim() || m.id.toLowerCase().includes(modelSearch.toLowerCase())
-      const matchProv = filterProvider === 'all' || m.providers.includes(filterProvider)
-      return matchSearch && matchProv
+      if (scopedToChannel && m.isRoute) return false
+      const matchProv = !scopedToChannel || m.providers.includes(filterProvider)
+      if (!matchProv) return false
+      if (!q) return true
+      const matchModelName = m.id.toLowerCase().includes(q)
+      const matchChannelName = !m.isRoute && m.providers.some((p) => matchesProviderQuery(p, q))
+      return matchModelName || matchChannelName
     })
-  }, [statusFilteredModels, modelSearch, filterProvider])
+  }, [statusFilteredModels, modelSearch, filterProvider, providerLabels])
+
+  const handleSelectFilterProvider = (nextProvider: string) => {
+    setFilterProvider(nextProvider)
+    setProviderPickerOpen(false)
+    if (nextProvider === 'all') {
+      setSelectedProvider('auto')
+      return
+    }
+    setSelectedProvider(nextProvider)
+    const curValid = currentModelObj && !currentModelObj.isRoute && currentModelObj.providers.includes(nextProvider)
+    if (!curValid) {
+      const nextModel =
+        statusFilteredModels.find((m) => !m.isRoute && m.providers.includes(nextProvider)) ||
+        modelsList.find((m) => !m.isRoute && m.providers.includes(nextProvider))
+      if (nextModel) {
+        setModel(nextModel.id)
+      }
+    }
+  }
+
+  const handleSelectModelItem = (m: ModelOption) => {
+    setModel(m.id)
+    if (m.isRoute) {
+      setSelectedProvider('auto')
+      return
+    }
+    if (filterProvider !== 'all') {
+      setSelectedProvider(filterProvider)
+      return
+    }
+    const q = modelSearch.trim().toLowerCase()
+    if (q && !m.id.toLowerCase().includes(q)) {
+      const matchedProvs = m.providers.filter((p) => matchesProviderQuery(p, q))
+      if (matchedProvs.length > 0) {
+        if (!matchedProvs.includes(selectedProvider)) {
+          setSelectedProvider(matchedProvs[0])
+        }
+        return
+      }
+    }
+    if (selectedProvider !== 'auto' && !m.providers.includes(selectedProvider)) {
+      setSelectedProvider('auto')
+    }
+  }
 
   const [prompt, setPrompt] = useState('hi')
   const [output, setOutput] = useState('')
@@ -637,64 +719,101 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
               </div>
 
               {(() => {
+                const MAX_INLINE_PROVIDERS = 4
                 const activeProviderList = providerOptions.filter(
                   (p) => (providerCounts[p] || 0) > 0 || filterProvider === p
                 )
+                const hasOverflow = activeProviderList.length > MAX_INLINE_PROVIDERS + 1
+                const visibleLimit = hasOverflow ? MAX_INLINE_PROVIDERS : activeProviderList.length
+                const topProviders = activeProviderList.slice(0, visibleLimit)
+                const selectedExtra =
+                  filterProvider !== 'all' && !topProviders.includes(filterProvider)
+                    ? activeProviderList.find((p) => p === filterProvider) || null
+                    : null
+                const inlineProviders = selectedExtra
+                  ? [selectedExtra, ...topProviders.slice(0, Math.max(0, visibleLimit - 1))]
+                  : topProviders
+                const overflowCount = activeProviderList.filter((p) => !inlineProviders.includes(p)).length
                 const q = providerPickerQuery.trim().toLowerCase()
-                const matchedProviders = activeProviderList.filter((p) => !q || p.toLowerCase().includes(q))
-                const activeCount =
-                  filterProvider === 'all' ? statusFilteredModels.length : providerCounts[filterProvider] || 0
+                const matchedProviders = activeProviderList.filter((p) => !q || matchesProviderQuery(p, q))
+                const allCountableCount = statusFilteredModels.filter((m) => !m.isAuto).length
                 return (
                   <div ref={providerPickerRef} className="relative mb-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProviderPickerOpen((v) => !v)
-                        setProviderPickerQuery('')
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border text-xs transition-all cursor-pointer ${
-                        filterProvider !== 'all'
-                          ? 'bg-violet-50/70 border-violet-200 text-label-violet-800 font-medium'
-                          : 'bg-slate-50/60 border-slate-200 text-label-slate-700 hover:bg-slate-100/70'
-                      }`}
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        {filterProvider !== 'all' && <span className="shrink-0">{getProviderIcon(filterProvider)}</span>}
-                        <span className="truncate" title={filterProvider === 'all' ? t('models.tab_all_providers') : filterProvider}>
-                          {filterProvider === 'all' ? t('models.tab_all_providers') : filterProvider}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectFilterProvider('all')}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer ${
+                          filterProvider === 'all'
+                            ? 'bg-violet-600 text-white shadow-2xs font-semibold'
+                            : 'bg-slate-100/90 text-label-slate-600 hover:bg-slate-200/75 hover:text-label-slate-800 border border-slate-200/70'
+                        }`}
+                      >
+                        <span>{t('models.tab_all_providers')}</span>
+                        <span
+                          className={`text-[10px] font-mono px-1 rounded-full ${
+                            filterProvider === 'all' ? 'bg-white/20 text-white' : 'bg-panel/80 text-label-slate-500'
+                          }`}
+                        >
+                          {allCountableCount}
                         </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-panel/80 border border-slate-200/70 text-label-slate-500 shrink-0">
-                          {activeCount}
-                        </span>
-                      </span>
-                      <span className="flex items-center gap-1 shrink-0">
-                        {filterProvider !== 'all' && (
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setFilterProvider('all')
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.stopPropagation()
-                                setFilterProvider('all')
-                              }
-                            }}
-                            className="p-0.5 rounded hover:bg-violet-200/60 text-label-violet-500 cursor-pointer"
-                            title={t('models.tab_all_providers')}
-                          >
-                            <X className="w-3 h-3" />
-                          </span>
-                        )}
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 text-label-slate-400 transition-transform ${providerPickerOpen ? 'rotate-180' : ''}`}
-                        />
-                      </span>
-                    </button>
+                      </button>
 
-                    {providerPickerOpen && (
+                      {inlineProviders.map((p) => {
+                        const isSel = filterProvider === p
+                        const count = providerCounts[p] || 0
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => handleSelectFilterProvider(isSel ? 'all' : p)}
+                            title={t('models.tip_status_count', { name: p, count })}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer ${
+                              isSel
+                                ? 'bg-violet-600 text-white shadow-2xs font-semibold'
+                                : 'bg-slate-100/90 text-label-slate-600 hover:bg-slate-200/75 hover:text-label-slate-800 border border-slate-200/70'
+                            }`}
+                          >
+                            <span className="shrink-0">{getProviderIcon(p, 'w-3.5 h-3.5')}</span>
+                            <span className="max-w-[96px] truncate">{p}</span>
+                            <span
+                              className={`text-[10px] font-mono px-1 rounded-full shrink-0 ${
+                                isSel ? 'bg-white/20 text-white' : 'bg-panel/80 text-label-slate-500'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                            {isSel && selectedExtra === p && <X className="w-3 h-3 shrink-0 opacity-85" />}
+                          </button>
+                        )
+                      })}
+
+                      {overflowCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProviderPickerOpen((v) => !v)
+                            setProviderPickerQuery('')
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer border ${
+                            providerPickerOpen
+                              ? 'bg-violet-50 text-label-violet-700 border-violet-200'
+                              : 'bg-panel text-label-slate-600 hover:bg-slate-100 hover:text-label-slate-800 border-slate-200/80'
+                          }`}
+                        >
+                          <span>
+                            {t('playground.more_providers')} (+{overflowCount})
+                          </span>
+                          <ChevronDown
+                            className={`w-3 h-3 text-label-slate-400 transition-transform ${
+                              providerPickerOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {providerPickerOpen && overflowCount > 0 && (
                       <div className="absolute left-0 right-0 mt-1.5 bg-panel rounded-xl shadow-xl border border-slate-200/80 p-2 z-30 animate-in fade-in duration-100">
                         <div className="relative mb-1.5">
                           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-label-slate-400" />
@@ -711,10 +830,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
                           {!q && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setFilterProvider('all')
-                                setProviderPickerOpen(false)
-                              }}
+                              onClick={() => handleSelectFilterProvider('all')}
                               className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
                                 filterProvider === 'all'
                                   ? 'bg-violet-50 text-label-violet-700 font-semibold'
@@ -724,7 +840,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
                               <span>{t('models.tab_all_providers')}</span>
                               <span className="flex items-center gap-1.5 shrink-0">
                                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-100 text-label-slate-500">
-                                  {statusFilteredModels.length}
+                                  {allCountableCount}
                                 </span>
                                 {filterProvider === 'all' && <Check className="w-3.5 h-3.5 text-label-violet-600" />}
                               </span>
@@ -742,10 +858,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
                                 <button
                                   key={p}
                                   type="button"
-                                  onClick={() => {
-                                    setFilterProvider(p)
-                                    setProviderPickerOpen(false)
-                                  }}
+                                  onClick={() => handleSelectFilterProvider(p)}
                                   title={p}
                                   className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
                                     isSel
@@ -816,7 +929,7 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
                           <button
                             key={m.id}
                             type="button"
-                            onClick={() => setModel(m.id)}
+                            onClick={() => handleSelectModelItem(m)}
                             className={`w-full flex items-center justify-between p-2 rounded-lg text-left transition-all cursor-pointer ${
                               isSelected
                                 ? 'bg-violet-100/90 border border-violet-300 text-label-violet-950 font-bold shadow-2xs'
@@ -870,40 +983,60 @@ export const PlaygroundPage: React.FC<PlaygroundPageProps> = ({ initialModel, in
                 </div>
               </div>
 
-              {!currentModelObj?.isRoute && currentProviders.length > 1 && (
-                <div className="flex flex-col gap-1.5 text-[11px] bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/60 mt-2">
-                  <span className="text-label-slate-500 font-medium">{t('playground.lbl_target_channel')}</span>
-                  <div className="flex flex-wrap items-center gap-1 font-mono">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedProvider('auto')}
-                      className={`px-2 py-1 rounded-lg transition-all cursor-pointer text-[11px] whitespace-nowrap ${
-                        selectedProvider === 'auto'
-                          ? 'bg-violet-600 text-white font-semibold shadow-2xs'
-                          : 'bg-panel text-label-slate-600 hover:text-label-slate-900 border border-slate-200/80'
-                      }`}
-                      title={t('playground.tip_auto_failover')}
-                    >
-                      {t('playground.auto_routing')}
-                    </button>
-                    {currentProviders.map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setSelectedProvider(p)}
-                        className={`px-2 py-1 rounded-lg transition-all cursor-pointer text-[11px] whitespace-nowrap max-w-[170px] truncate ${
-                          selectedProvider === p
-                            ? 'bg-violet-600 text-white font-semibold shadow-2xs'
-                            : 'bg-panel text-label-slate-600 hover:text-label-slate-900 border border-slate-200/80'
-                        }`}
-                        title={t('playground.tip_force_provider', { name: p })}
-                      >
-                        {p}
-                      </button>
-                    ))}
+              {(() => {
+                if (filterProvider !== 'all' || currentModelObj?.isRoute || currentProviders.length <= 1) {
+                  return null
+                }
+                const q = modelSearch.trim().toLowerCase()
+                const isChannelSearchMatch =
+                  q !== '' &&
+                  Boolean(currentModelObj) &&
+                  !currentModelObj!.id.toLowerCase().includes(q)
+                const matchedSearchProviders = isChannelSearchMatch
+                  ? currentProviders.filter((p) => matchesProviderQuery(p, q))
+                  : []
+                const channelScoped = isChannelSearchMatch && matchedSearchProviders.length > 0
+                const displayProviders = channelScoped ? matchedSearchProviders : currentProviders
+                if (channelScoped && displayProviders.length <= 1) {
+                  return null
+                }
+                return (
+                  <div className="flex flex-col gap-1.5 text-[11px] bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/60 mt-2">
+                    <span className="text-label-slate-500 font-medium">{t('playground.lbl_target_channel')}</span>
+                    <div className="flex flex-wrap items-center gap-1 font-mono">
+                      {!channelScoped && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedProvider('auto')}
+                          className={`px-2 py-1 rounded-lg transition-all cursor-pointer text-[11px] whitespace-nowrap ${
+                            selectedProvider === 'auto'
+                              ? 'bg-violet-600 text-white font-semibold shadow-2xs'
+                              : 'bg-panel text-label-slate-600 hover:text-label-slate-900 border border-slate-200/80'
+                          }`}
+                          title={t('playground.tip_auto_failover')}
+                        >
+                          {t('playground.auto_routing')}
+                        </button>
+                      )}
+                      {displayProviders.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => setSelectedProvider(p)}
+                          className={`px-2 py-1 rounded-lg transition-all cursor-pointer text-[11px] whitespace-nowrap max-w-[170px] truncate ${
+                            selectedProvider === p
+                              ? 'bg-violet-600 text-white font-semibold shadow-2xs'
+                              : 'bg-panel text-label-slate-600 hover:text-label-slate-900 border border-slate-200/80'
+                          }`}
+                          title={t('playground.tip_force_provider', { name: p })}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                )
+              })()}
             </div>
 
             <div className="pt-2.5 border-t border-slate-100">

@@ -421,14 +421,34 @@ func effectiveActiveNames(cfg *config.Config) []string {
 	if cfg == nil {
 		return nil
 	}
-	if cfg.ActiveProviders != nil {
-		return cfg.ActiveProviders
+	if cfg.ActiveProviders == nil {
+		out := make([]string, 0, len(cfg.Providers))
+		for _, p := range cfg.Providers {
+			out = append(out, p.Name)
+		}
+		return out
 	}
-	out := make([]string, 0, len(cfg.Providers))
+	byLower := make(map[string]string, len(cfg.Providers))
 	for _, p := range cfg.Providers {
-		out = append(out, p.Name)
+		byLower[strings.ToLower(strings.TrimSpace(p.Name))] = p.Name
+	}
+	seen := make(map[string]bool, len(cfg.ActiveProviders))
+	out := make([]string, 0, len(cfg.ActiveProviders))
+	for _, raw := range cfg.ActiveProviders {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		canon, ok := byLower[key]
+		if !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, canon)
 	}
 	return out
+}
+
+func isExplicitDiagnosticProbeClient(client string) bool {
+	c := strings.ToLower(strings.TrimSpace(client))
+	return c == "model_test" || c == "provider_test" || c == "health_check"
 }
 
 // providerMissingRequiredCredentials reports whether a cloud-curated provider
@@ -1073,10 +1093,24 @@ func (r *Router) ExecuteWithRouting(ctx context.Context, targetModel string, req
 	var err error
 	if req.TargetProvider != "" {
 		actualTargetModel := targetModel
+		isProbe := isExplicitDiagnosticProbeClient(req.Client)
 		for _, p := range cfg.Providers {
 			if strings.EqualFold(p.Name, req.TargetProvider) {
+				if !isProbe && !cfg.IsProviderNameActive(p.Name) {
+					return nil, fmt.Errorf("target provider [%s] is disabled", p.Name)
+				}
 				if actualTargetModel == "" || strings.EqualFold(actualTargetModel, "auto") {
-					actualTargetModel = r.getCheapFallbackModel(cfg, p)
+					var ok bool
+					actualTargetModel, ok = r.getCheapFallbackAvailableModel(cfg, p)
+					if !ok {
+						if isProbe {
+							actualTargetModel = r.getCheapFallbackModel(cfg, p)
+						} else {
+							return nil, fmt.Errorf("target provider [%s] has no available models", p.Name)
+						}
+					}
+				} else if !isProbe && isModelDisabledOnProvider(p, actualTargetModel, adapter.NormalizeModel(actualTargetModel)) {
+					return nil, fmt.Errorf("model [%s] is disabled on provider [%s]", actualTargetModel, p.Name)
 				}
 				candidates = []resolvedCandidate{{Provider: p, Model: actualTargetModel, FromRoute: false}}
 				break
@@ -1399,10 +1433,24 @@ func (r *Router) ExecuteStreamWithRouting(ctx context.Context, targetModel strin
 	var err error
 	if req.TargetProvider != "" {
 		actualTargetModel := targetModel
+		isProbe := isExplicitDiagnosticProbeClient(req.Client)
 		for _, p := range cfg.Providers {
 			if strings.EqualFold(p.Name, req.TargetProvider) {
+				if !isProbe && !cfg.IsProviderNameActive(p.Name) {
+					return nil, fmt.Errorf("target provider [%s] is disabled", p.Name)
+				}
 				if actualTargetModel == "" || strings.EqualFold(actualTargetModel, "auto") {
-					actualTargetModel = r.getCheapFallbackModel(cfg, p)
+					var ok bool
+					actualTargetModel, ok = r.getCheapFallbackAvailableModel(cfg, p)
+					if !ok {
+						if isProbe {
+							actualTargetModel = r.getCheapFallbackModel(cfg, p)
+						} else {
+							return nil, fmt.Errorf("target provider [%s] has no available models", p.Name)
+						}
+					}
+				} else if !isProbe && isModelDisabledOnProvider(p, actualTargetModel, adapter.NormalizeModel(actualTargetModel)) {
+					return nil, fmt.Errorf("model [%s] is disabled on provider [%s]", actualTargetModel, p.Name)
 				}
 				candidates = []resolvedCandidate{{Provider: p, Model: actualTargetModel, FromRoute: false}}
 				break

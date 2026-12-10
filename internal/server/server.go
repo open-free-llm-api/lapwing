@@ -1120,65 +1120,111 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.GetConfig()
-	activeMap := make(map[string]bool)
-	for _, a := range cfg.ActiveProviders {
-		activeMap[a] = true
-	}
-	showAll := r.URL.Query().Get("all") == "true" || cfg.ActiveProviders == nil
+	showAll := r.URL.Query().Get("all") == "true"
 
-	list := make([]map[string]interface{}, 0)
+	type modelAgg struct {
+		id            string
+		firstProvName string
+		firstProvType string
+		availProvs    []string
+		unavailProvs  []string
+		allProvs      []string
+		availLatency  int64
+		anyLatency    int64
+	}
+	appendUnique := func(dst []string, val string) []string {
+		for _, existing := range dst {
+			if existing == val {
+				return dst
+			}
+		}
+		return append(dst, val)
+	}
+
+	aggList := make([]*modelAgg, 0)
 	modelIndex := make(map[string]int)
 	now := time.Now().Unix()
 
 	for _, prov := range cfg.Providers {
-		provActive := cfg.ActiveProviders == nil || activeMap[prov.Name]
+		provActive := cfg.IsProviderNameActive(prov.Name)
 		if !showAll && !provActive {
 			continue
 		}
 		for _, m := range prov.Models {
 			health, hasHealth := prov.ModelStatus[m]
-			effAvail := provActive && (!hasHealth || health.Available)
-			if idx, exists := modelIndex[m]; exists {
-				provList := list[idx]["providers"].([]string)
-				alreadyHas := false
-				for _, p := range provList {
-					if p == prov.Name {
-						alreadyHas = true
-						break
+			disabledOnProv := isProviderModelDisabled(prov, m)
+			effAvail := provActive && !disabledOnProv
+			if !showAll && !effAvail {
+				continue
+			}
+			idx, exists := modelIndex[m]
+			var agg *modelAgg
+			if exists {
+				agg = aggList[idx]
+			} else {
+				agg = &modelAgg{
+					id:            m,
+					firstProvName: prov.Name,
+					firstProvType: prov.Type,
+				}
+				aggList = append(aggList, agg)
+				modelIndex[m] = len(aggList) - 1
+			}
+			agg.allProvs = appendUnique(agg.allProvs, prov.Name)
+			if effAvail {
+				agg.availProvs = appendUnique(agg.availProvs, prov.Name)
+				if hasHealth && health.Available && health.LatencyMs > 0 {
+					if agg.availLatency == 0 || health.LatencyMs < agg.availLatency {
+						agg.availLatency = health.LatencyMs
 					}
-				}
-				if !alreadyHas {
-					provList = append(provList, prov.Name)
-					list[idx]["providers"] = provList
-					list[idx]["description"] = fmt.Sprintf("Providers: %s", strings.Join(provList, ", "))
-				}
-				if hasHealth && health.LatencyMs > 0 {
-					curLat, _ := list[idx]["latency_ms"].(int64)
-					if curLat == 0 || health.LatencyMs < curLat {
-						list[idx]["latency_ms"] = health.LatencyMs
-					}
-				}
-				if effAvail {
-					list[idx]["available"] = true
 				}
 			} else {
-				entry := map[string]interface{}{
-					"id":          m,
-					"object":      "model",
-					"created":     now,
-					"owned_by":    prov.Name,
-					"providers":   []string{prov.Name},
-					"root":        m,
-					"description": fmt.Sprintf("[%s] Provider: %s", prov.Type, prov.Name),
-					"available":   effAvail,
+				agg.unavailProvs = appendUnique(agg.unavailProvs, prov.Name)
+			}
+			if hasHealth && health.LatencyMs > 0 {
+				if agg.anyLatency == 0 || health.LatencyMs < agg.anyLatency {
+					agg.anyLatency = health.LatencyMs
 				}
-				if hasHealth && health.LatencyMs > 0 {
-					entry["latency_ms"] = health.LatencyMs
-				}
-				list = append(list, entry)
-				modelIndex[m] = len(list) - 1
 			}
 		}
+	}
+
+	list := make([]map[string]interface{}, 0, len(aggList))
+	for _, agg := range aggList {
+		isAvail := len(agg.availProvs) > 0
+		displayProvs := agg.allProvs
+		if isAvail {
+			displayProvs = agg.availProvs
+		}
+		owner := agg.firstProvName
+		if len(displayProvs) > 0 {
+			owner = displayProvs[0]
+		}
+		desc := fmt.Sprintf("Providers: %s", strings.Join(displayProvs, ", "))
+		if len(displayProvs) == 1 && displayProvs[0] == agg.firstProvName {
+			desc = fmt.Sprintf("[%s] Provider: %s", agg.firstProvType, agg.firstProvName)
+		}
+		entry := map[string]interface{}{
+			"id":                    agg.id,
+			"object":                "model",
+			"created":               now,
+			"owned_by":              owner,
+			"providers":             displayProvs,
+			"available_providers":   agg.availProvs,
+			"unavailable_providers": agg.unavailProvs,
+			"all_providers":         agg.allProvs,
+			"root":                  agg.id,
+			"description":           desc,
+			"available":             isAvail,
+		}
+		lat := agg.anyLatency
+		if isAvail {
+			lat = agg.availLatency
+		}
+		if lat > 0 {
+			entry["latency_ms"] = lat
+		}
+		list = append(list, entry)
 	}
 
 	path := strings.TrimPrefix(r.URL.Path, "/api")
@@ -1187,7 +1233,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	path = strings.TrimPrefix(path, "/models")
 	singleID := strings.Trim(path, "/")
 
-	routeItems := evaluateRoutesStatus(cfg)
+	routeItems := s.currentRoutesStatus(cfg)
 	routeEntries := make([]map[string]interface{}, 0, len(routeItems))
 	routeIDSet := make(map[string]bool, len(routeItems))
 	hasConfiguredRoutes := len(cfg.Routes) > 0
@@ -1303,14 +1349,21 @@ func collectAvailableModelNames(cfg *config.Config) []string {
 	if cfg == nil {
 		return nil
 	}
-	activeSet := make(map[string]bool, len(cfg.ActiveProviders))
-	for _, a := range cfg.ActiveProviders {
-		activeSet[a] = true
-	}
 	seen := make(map[string]bool)
 	var models []string
+	// Include enabled custom virtual routes first so connected agents can address them directly.
+	for _, ri := range evaluateRoutesStatus(cfg) {
+		if ri.Builtin || !ri.Enabled || !ri.Available {
+			continue
+		}
+		id := strings.TrimSpace(ri.ID)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			models = append(models, id)
+		}
+	}
 	for _, p := range cfg.Providers {
-		if cfg.ActiveProviders != nil && !activeSet[p.Name] {
+		if !cfg.IsProviderNameActive(p.Name) {
 			continue
 		}
 		for _, m := range p.Models {
@@ -1318,10 +1371,8 @@ func collectAvailableModelNames(cfg *config.Config) []string {
 			if m == "" || seen[m] {
 				continue
 			}
-			if p.ModelStatus != nil {
-				if st, ok := p.ModelStatus[m]; ok && !st.Available {
-					continue
-				}
+			if isProviderModelDisabled(p, m) {
+				continue
 			}
 			seen[m] = true
 			models = append(models, m)
@@ -1336,15 +1387,10 @@ func collectProviderAvailableModels(src *config.ProviderConfig) []string {
 	}
 	var availModels []string
 	for _, m := range src.Models {
-		if src.ModelStatus != nil {
-			if st, ok := src.ModelStatus[m]; ok && !st.Available {
-				continue
-			}
+		if isProviderModelDisabled(*src, m) {
+			continue
 		}
 		availModels = append(availModels, m)
-	}
-	if len(availModels) == 0 && len(src.Models) > 0 {
-		availModels = append(availModels, src.Models...)
 	}
 	return availModels
 }
@@ -1399,7 +1445,7 @@ func (s *Server) syncConfiguredAgents(cfg *config.Config) {
 				break
 			}
 		}
-		if src == nil || !agent.IsDirectCompatible(ag.ID, src.Type) {
+		if src == nil || !cfg.IsProviderNameActive(src.Name) || !src.HasRequiredCredentials() || !agent.IsDirectCompatible(ag.ID, src.Type) {
 			continue
 		}
 		availModels := collectProviderAvailableModels(src)
@@ -1829,24 +1875,15 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	respMap["avg_latency_ms"] = data.AvgLatencyMs
 	respMap["success_rate"] = data.SuccessRate
 	respMap["upstream_count"] = len(curCfg.Providers)
-	activeSet := make(map[string]bool, len(curCfg.ActiveProviders))
-	for _, ap := range curCfg.ActiveProviders {
-		activeSet[ap] = true
-	}
 
 	availModelsCount := 0
 	uniqueModels := make(map[string]bool)
 	for _, p := range curCfg.Providers {
-		if curCfg.ActiveProviders != nil && !activeSet[p.Name] {
+		if !curCfg.IsProviderNameActive(p.Name) {
 			continue
 		}
 		for _, m := range p.Models {
-			if st, exists := p.ModelStatus[m]; exists {
-				if st.Available {
-					availModelsCount++
-					uniqueModels[m] = true
-				}
-			} else {
+			if !isProviderModelDisabled(p, m) {
 				availModelsCount++
 				uniqueModels[m] = true
 			}
@@ -2238,6 +2275,7 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		var healthResetProviders []string
 		for i := range newCfg.Providers {
 			for _, oldP := range curCfg.Providers {
 				if strings.EqualFold(strings.TrimSpace(oldP.Name), strings.TrimSpace(newCfg.Providers[i].Name)) {
@@ -2262,6 +2300,11 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 					}
 					if newCfg.Providers[i].ModelQuotas == nil && oldP.ModelQuotas != nil {
 						newCfg.Providers[i].ModelQuotas = oldP.ModelQuotas
+					}
+					if newCfg.Providers[i].APIKey != oldP.APIKey ||
+						newCfg.Providers[i].CredentialsJSON != oldP.CredentialsJSON ||
+						strings.TrimSpace(newCfg.Providers[i].BaseURL) != strings.TrimSpace(oldP.BaseURL) {
+						healthResetProviders = append(healthResetProviders, newCfg.Providers[i].Name)
 					}
 					break
 				}
@@ -2312,6 +2355,11 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 		s.cfg = newCfg.Clone()
 		if proxyChanged {
 			s.applyHotTransport(newCfg.ProxyURL)
+		}
+		if s.metrics != nil {
+			for _, pn := range healthResetProviders {
+				s.metrics.ClearProviderHealth(pn)
+			}
 		}
 		s.router.UpdateConfig(s.cfg)
 		listenPort := s.listenPort
@@ -2492,6 +2540,14 @@ func (s *Server) handleAPIAgentApplyProvider(w http.ResponseWriter, r *http.Requ
 	}
 	if src == nil {
 		writeJSONError(w, http.StatusNotFound, "Provider not found: "+req.Provider)
+		return
+	}
+	if !cfg.IsProviderNameActive(src.Name) {
+		writeJSONError(w, http.StatusBadRequest, "Provider is disabled: "+src.Name)
+		return
+	}
+	if !src.HasRequiredCredentials() {
+		writeJSONError(w, http.StatusBadRequest, "Provider is missing required credentials: "+src.Name)
 		return
 	}
 
@@ -2735,6 +2791,25 @@ func providerHasNoAvailableModels(p config.ProviderConfig) bool {
 	return testedAll == len(p.Models)
 }
 
+func providerHasAnyVerifiedHealthyModel(p config.ProviderConfig) bool {
+	if len(p.ModelStatus) == 0 {
+		return false
+	}
+	allowed := make(map[string]bool, len(p.Models))
+	for _, m := range p.Models {
+		allowed[m] = true
+	}
+	for m, st := range p.ModelStatus {
+		if len(allowed) > 0 && !allowed[m] {
+			continue
+		}
+		if st.Available {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) recordProviderModelProbe(providerName, modelName string, available bool, latencyMs int64, errMsg string, allowAutoDisable bool) (int64, bool) {
 	if s == nil || strings.TrimSpace(providerName) == "" || strings.TrimSpace(modelName) == "" {
 		return 0, false
@@ -2744,13 +2819,16 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 	s.configWriteMu.Lock()
 	nextCfg := s.GetConfig()
 	targetIdx := -1
+	availabilityChanged := false
 	for i := range nextCfg.Providers {
 		if strings.EqualFold(nextCfg.Providers[i].Name, providerName) {
 			targetIdx = i
 			if nextCfg.Providers[i].ModelStatus == nil {
 				nextCfg.Providers[i].ModelStatus = make(map[string]config.ModelHealth)
 			}
-			prev := nextCfg.Providers[i].ModelStatus[modelName]
+			prev, hadPrev := nextCfg.Providers[i].ModelStatus[modelName]
+			prevEffectiveAvail := !hadPrev || prev.Available
+			availabilityChanged = prevEffectiveAvail != available
 			nextCfg.Providers[i].ModelStatus[modelName] = config.ModelHealth{
 				Available:      available,
 				LatencyMs:      latencyMs,
@@ -2766,9 +2844,10 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 		return 0, false
 	}
 
+	targetProv := nextCfg.Providers[targetIdx]
 	providerDisabled := false
-	if allowAutoDisable && !available && providerHasNoAvailableModels(nextCfg.Providers[targetIdx]) {
-		providerDisabled = nextCfg.DeactivateProvider(nextCfg.Providers[targetIdx].Name)
+	if allowAutoDisable && !available && providerHasNoAvailableModels(targetProv) {
+		providerDisabled = nextCfg.DeactivateProvider(targetProv.Name)
 	}
 
 	if s.metrics != nil && s.metrics.DB() != nil {
@@ -2782,14 +2861,28 @@ func (s *Server) recordProviderModelProbe(providerName, modelName string, availa
 	if s.router != nil {
 		s.router.UpdateConfig(s.cfg)
 	}
+	shouldSyncAgents := providerDisabled || (availabilityChanged && allowAutoDisable)
 	var cfgSnapshot *config.Config
-	if providerDisabled {
+	if shouldSyncAgents {
 		cfgSnapshot = s.cfg.Clone()
 	}
 	s.mu.Unlock()
 	s.configWriteMu.Unlock()
 
-	if providerDisabled && cfgSnapshot != nil {
+	// Keep Overview/metrics provider health synchronized with manual probes.
+	if s.metrics != nil {
+		if available {
+			s.metrics.RecordProbeStatus(targetProv.Name, time.Duration(latencyMs)*time.Millisecond, nil)
+		} else if !providerHasAnyVerifiedHealthyModel(targetProv) {
+			probeErr := fmt.Errorf("%s", errMsg)
+			if strings.TrimSpace(errMsg) == "" {
+				probeErr = fmt.Errorf("model %s probe failed", modelName)
+			}
+			s.metrics.RecordProbeStatus(targetProv.Name, time.Duration(latencyMs)*time.Millisecond, probeErr)
+		}
+	}
+
+	if shouldSyncAgents && cfgSnapshot != nil {
 		s.syncConfiguredAgents(cfgSnapshot)
 	}
 
@@ -2902,6 +2995,13 @@ func (s *Server) handleAPIProviderTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if status != "healthy" {
+		if s.metrics != nil {
+			probeErr := fmt.Errorf("%s", errMsg)
+			if strings.TrimSpace(errMsg) == "" {
+				probeErr = fmt.Errorf("provider %s probe failed", provName)
+			}
+			s.metrics.RecordProbeStatus(targetProv.Name, dur, probeErr)
+		}
 		providerDisabled = s.disableProviderIfNoAvailableModels(provName)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -3183,9 +3283,15 @@ func (s *Server) handleAPIProviderModelsStatus(w http.ResponseWriter, r *http.Re
 			if len(req.Models) > 0 {
 				nextCfg.Providers[i].Models = req.Models
 				if req.ModelStatus != nil {
+					allowed := make(map[string]bool, len(req.Models))
+					for _, m := range req.Models {
+						allowed[m] = true
+					}
 					replaced := make(map[string]config.ModelHealth, len(req.ModelStatus))
 					for m, st := range req.ModelStatus {
-						replaced[m] = st
+						if allowed[m] {
+							replaced[m] = st
+						}
 					}
 					nextCfg.Providers[i].ModelStatus = replaced
 				}
@@ -3437,6 +3543,7 @@ func (s *Server) handleAPIFetchModels(w http.ResponseWriter, r *http.Request) {
 		}
 		httpReq.Header.Set("x-api-key", apiKey)
 		httpReq.Header.Set("anthropic-version", "2023-06-01")
+		adapter.ApplyOpenCodeGoHeaders(ctx, httpReq)
 		httpClient := s.client
 		if httpClient == nil {
 			httpClient = &http.Client{Timeout: 12 * time.Second}

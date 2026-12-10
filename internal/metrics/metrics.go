@@ -844,25 +844,15 @@ func (m *Manager) GetDashboardData(cfg *config.Config) model.DashboardData {
 	// Copy ProviderHealth by value under RLock to avoid mutating shared pointers concurrently.
 	if cfg != nil {
 		m.mu.RLock()
-		activeSet := make(map[string]bool)
-		for _, a := range cfg.ActiveProviders {
-			activeSet[a] = true
-		}
-
 		for _, prov := range cfg.Providers {
 			var hp model.ProviderHealth
 			if h, exists := m.healthMap[prov.Name]; exists && h != nil {
 				hp = *h
 			} else {
-				hp = model.ProviderHealth{
-					Name:        prov.Name,
-					Status:      "idle",
-					SuccessRate: 100.0,
-					LastCheck:   "-",
-				}
+				hp = deriveProviderHealthFromModelStatus(prov)
 			}
 			hp.Type = prov.Type
-			hp.Active = cfg.ActiveProviders == nil || activeSet[prov.Name]
+			hp.Active = cfg.IsProviderNameActive(prov.Name)
 			hp.Models = prov.Models
 			data.Providers = append(data.Providers, hp)
 		}
@@ -1699,6 +1689,81 @@ func (m *Manager) ClearLogs() error {
 	return nil
 }
 
+func deriveProviderHealthFromModelStatus(prov config.ProviderConfig) model.ProviderHealth {
+	hp := model.ProviderHealth{
+		Name:        prov.Name,
+		Status:      "idle",
+		SuccessRate: 100.0,
+		LastCheck:   "-",
+	}
+	if len(prov.ModelStatus) == 0 || len(prov.Models) == 0 {
+		return hp
+	}
+	anyHealthy := false
+	anyError := false
+	var minHealthyLat int64
+	var latestErr string
+	var latestUpdated int64
+	var latestErrUpdated int64
+	for _, mdl := range prov.Models {
+		st, ok := prov.ModelStatus[mdl]
+		if !ok {
+			continue
+		}
+		if !st.Available && strings.HasPrefix(st.Error, "cloud_deprecated:") {
+			continue
+		}
+		if st.UpdatedAt > latestUpdated {
+			latestUpdated = st.UpdatedAt
+		}
+		if st.Available {
+			anyHealthy = true
+			if st.LatencyMs > 0 && (minHealthyLat == 0 || st.LatencyMs < minHealthyLat) {
+				minHealthyLat = st.LatencyMs
+			}
+		} else {
+			anyError = true
+			if st.Error != "" && (latestErr == "" || st.UpdatedAt >= latestErrUpdated) {
+				latestErr = st.Error
+				latestErrUpdated = st.UpdatedAt
+			}
+		}
+	}
+	if anyHealthy {
+		hp.Status = "healthy"
+		hp.LastLatency = minHealthyLat
+		hp.LastError = ""
+	} else if anyError {
+		hp.Status = "degraded"
+		hp.LastError = latestErr
+	}
+	if latestUpdated > 0 {
+		hp.LastCheck = time.Unix(latestUpdated, 0).Format("15:04:05")
+	}
+	return hp
+}
+
+// RecordProbeStatus updates the in-memory provider health map from an explicit
+// manual probe without polluting request traffic metrics.
+func (m *Manager) RecordProbeStatus(provider string, dur time.Duration, err error) {
+	if m == nil || strings.TrimSpace(provider) == "" {
+		return
+	}
+	m.recordProbeStatus(provider, dur, err)
+}
+
+// ClearProviderHealth drops cached runtime health state for a provider (for
+// example after its credentials or base URL are edited) so stale auth errors
+// do not linger until the next request.
+func (m *Manager) ClearProviderHealth(provider string) {
+	if m == nil || strings.TrimSpace(provider) == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.healthMap, provider)
+	m.mu.Unlock()
+}
+
 func (m *Manager) recordProbeStatus(provider string, dur time.Duration, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1732,13 +1797,7 @@ func (m *Manager) TriggerHealthCheck(ctx context.Context, cfg *config.Config, cl
 	sem := make(chan struct{}, 8)
 
 	for _, prov := range cfg.Providers {
-		active := cfg.ActiveProviders == nil
-		for _, a := range cfg.ActiveProviders {
-			if a == prov.Name {
-				active = true
-				break
-			}
-		}
+		active := cfg.IsProviderNameActive(prov.Name)
 		if !active || len(prov.Models) == 0 {
 			resMu.Lock()
 			results[prov.Name] = "SKIPPED (inactive or no available models)"

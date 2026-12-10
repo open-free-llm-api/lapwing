@@ -49,6 +49,8 @@ interface TestFeedback {
 
 interface AgentsPageProps {
   onNavigateTab?: (tab: string) => void
+  refreshNonce?: number
+  onAgentStateChanged?: () => Promise<void> | void
 }
 
 interface DirectDraft {
@@ -108,6 +110,52 @@ const isAnthropicProvider = (p: ProviderConfig) => {
   return t === 'anthropic' || t === 'anthropic_messages' || t === 'anthropic_compatible'
 }
 
+const isLocalNoAuthURL = (rawURL?: string): boolean => {
+  const s = (rawURL || '').trim()
+  if (!s) return false
+  try {
+    const parsed = new URL(s.includes('://') ? s : `http://${s}`)
+    const host = parsed.hostname.toLowerCase()
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host === 'host.docker.internal' ||
+      host.endsWith('.local')
+    )
+  } catch {
+    return false
+  }
+}
+
+const isProviderEnabledWithCredentials = (
+  p: ProviderConfig,
+  activeProviders?: string[] | null
+): boolean => {
+  const nameLower = (p.name || '').trim().toLowerCase()
+  const isActive =
+    activeProviders == null
+      ? true
+      : activeProviders.some((n) => n.trim().toLowerCase() === nameLower)
+  if (!isActive) return false
+
+  const isVertex = isVertexProvider(p) || nameLower === 'gcp' || nameLower.startsWith('gcp-')
+  if (isVertex) {
+    const authType = (p.auth_type || '').trim().toLowerCase()
+    const useCreds =
+      authType === 'credentials_json' ||
+      (authType === '' && Boolean((p.credentials_json || '').trim()) && !Boolean((p.api_key || '').trim()))
+    return useCreds ? Boolean((p.credentials_json || '').trim()) : Boolean((p.api_key || '').trim())
+  }
+  if (Boolean((p.api_key || '').trim()) || Boolean((p.credentials_json || '').trim())) {
+    return true
+  }
+  if (isAiStudioProvider(p)) return false
+  return isLocalNoAuthURL(p.base_url)
+}
+
 const HoverTip: React.FC<{
   label?: string
   align?: 'center' | 'right' | 'left'
@@ -133,7 +181,11 @@ const HoverTip: React.FC<{
   )
 }
 
-export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
+export const AgentsPage: React.FC<AgentsPageProps> = ({
+  onNavigateTab,
+  refreshNonce,
+  onAgentStateChanged,
+}) => {
   const { t, i18n } = useTranslation()
   const isZh = i18n.language.startsWith('zh')
   const [agents, setAgents] = useState<AgentInfo[]>([])
@@ -258,11 +310,10 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
 
   const getAvailableModelsOfProvider = (p?: ProviderConfig): string[] => {
     if (!p || !Array.isArray(p.models)) return []
-    const avail = p.models.filter((m) => {
+    return p.models.filter((m) => {
       const st = p.model_status?.[m]
       return st === undefined || st.available !== false
     })
-    return avail.length > 0 ? avail : p.models
   }
 
   const getDirectModelsOfProvider = (_agentId: string, p?: ProviderConfig): string[] => {
@@ -348,7 +399,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
         api.getStats().catch(() => null),
       ])
       const agList = agRes.agents || []
-      const provList = cfgRes?.config?.providers || []
+      const rawProvList = cfgRes?.config?.providers || []
+      const activeList = cfgRes?.config?.active_providers
+      const provList = rawProvList.filter((p) => isProviderEnabledWithCredentials(p, activeList))
       const defModel = cfgRes?.config?.default_model || 'auto'
 
       setAgents(agList)
@@ -408,7 +461,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
 
   useEffect(() => {
     loadAll()
-  }, [])
+  }, [refreshNonce])
 
   const localGatewayOrigin = `http://${gatewayHost && gatewayHost !== '0.0.0.0' ? gatewayHost : '127.0.0.1'}:${gatewayPort || '8399'}`
 
@@ -469,6 +522,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
     try {
       const res = await api.applyAgent(id, targetModel || undefined)
       const freshAgents = await loadAll()
+      void onAgentStateChanged?.()
       updateActivationHint(id, isLiveUpdate ? 'live' : 'restart', freshAgents)
       setViewMode((prev) => ({ ...prev, [id]: 'gateway' }))
       showToast(
@@ -500,6 +554,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
         base_url: trimmedBase || undefined,
       })
       const freshAgents = await loadAll()
+      void onAgentStateChanged?.()
       updateActivationHint(agentId, 'restart', freshAgents)
       setViewMode((prev) => ({ ...prev, [agentId]: 'direct' }))
       showToast(
@@ -525,6 +580,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
     try {
       const res = await api.restoreAgent(id)
       const freshAgents = await loadAll()
+      void onAgentStateChanged?.()
       updateActivationHint(id, 'restart', freshAgents)
       setTestResult((prev) => {
         const next = { ...prev }
@@ -1129,7 +1185,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
     const liveAg = agents.find((a) => a.id === ag.id)
     const isGw = liveAg?.active_mode === 'gateway' || (!liveAg?.active_mode && liveAg?.status === 'configured')
     const isDirect = !isGw && liveAg?.active_mode === 'direct_provider'
-    return isGw || isDirect || Boolean(liveAg?.auth_configured)
+    return isGw || isDirect
   }).length
 
   const customPromptLocalHost =
@@ -1738,10 +1794,41 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
             <div className="space-y-2.5">
               <div className="flex items-center justify-between px-1">
                 <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-label-slate-700 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-label-violet-600" />
-                    <span>{t('agents.section_proxy_title')}</span>
-                  </h3>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-label-slate-700 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-label-violet-600" />
+                      <span>{t('agents.section_proxy_title')}</span>
+                    </h3>
+                    <div className="relative group inline-flex items-center">
+                      <button
+                        type="button"
+                        aria-label={t('agents.mode_help_title')}
+                        className="p-0.5 rounded-full text-label-slate-400 hover:text-label-violet-600 hover:bg-slate-100 transition-colors cursor-help"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 top-full mt-1.5 z-40 w-80 sm:w-96 max-w-[calc(100vw-3rem)] p-3.5 rounded-xl bg-slate-900 text-white text-[11px] leading-relaxed shadow-xl space-y-2">
+                        <div className="font-semibold text-zinc-100">{t('agents.mode_help_title')}</div>
+                        <div className="space-y-1.5 text-zinc-300">
+                          <p>
+                            <span className="font-semibold text-emerald-400">
+                              ⚡ {t('agents.mode_help_gateway_title')}{isZh ? '：' : ': '}
+                            </span>
+                            {t('agents.mode_help_gateway_desc')}
+                          </p>
+                          <p>
+                            <span className="font-semibold text-sky-400">
+                              🔗 {t('agents.mode_help_direct_title')}{isZh ? '：' : ': '}
+                            </span>
+                            {t('agents.mode_help_direct_desc')}
+                          </p>
+                        </div>
+                        <p className="text-zinc-400 pt-1.5 border-t border-zinc-700/80">
+                          {t('agents.mode_help_exclusive_note')}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
                   <p className="text-[11px] text-label-slate-400 mt-0.5">{t('agents.section_proxy_detail')}</p>
                 </div>
               </div>
@@ -1772,9 +1859,17 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
 
                   const action = acting[ag.id]
                   const feedback = testResult[ag.id]
-                  const canRestore = Boolean(isGatewayActive || isDirectActive || liveAg?.backup_exists)
+                  const isConnected = isGatewayActive || isDirectActive
+                  const isViewingOtherMode =
+                    (curView === 'direct' && isGatewayActive) || (curView === 'gateway' && isDirectActive)
+                  const isToggleBusy =
+                    action === 'apply' ||
+                    action === 'direct' ||
+                    action === 'restore' ||
+                    (curView === 'direct' && Boolean(selectedProvObj) && switchingKey === `${ag.id}:${selectedProvObj?.name}`)
+                  const canRestoreOrphanBackup = !isConnected && Boolean(liveAg?.backup_exists)
                   const isAgy = ag.id === 'agy'
-                  const canRunOrTest = Boolean(isGatewayActive || isDirectActive || isConfigOnlyActive)
+                  const canRunOrTest = Boolean(isConnected || isConfigOnlyActive)
 
                   return (
                     <div
@@ -1810,15 +1905,21 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                                 </HoverTip>
                               ) : isConfigOnlyActive ? (
                                 <HoverTip
-                                  label={`${t('agents.status_auth_ready')}${liveAg?.auth_mode ? ` · ${formatAuthModeLabel(liveAg.auth_mode)}` : ''}`}
+                                  label={t('agents.badge_official_auth_tip', {
+                                    mode: liveAg?.auth_mode
+                                      ? formatAuthModeLabel(liveAg.auth_mode)
+                                      : t('agents.status_auth_ready'),
+                                  })}
                                   align="left"
                                 >
-                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-label-emerald-700 border border-emerald-200/80 text-[10px] font-semibold cursor-default">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-100 text-label-slate-600 border border-slate-200/80 text-[10px] font-medium cursor-default">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0" />
                                     <span>
-                                      {liveAg?.auth_mode
-                                        ? formatAuthModeLabel(liveAg.auth_mode)
-                                        : t('agents.status_auth_ready')}
+                                      {t('agents.badge_official_auth', {
+                                        mode: liveAg?.auth_mode
+                                          ? formatAuthModeLabel(liveAg.auth_mode)
+                                          : t('agents.status_auth_ready'),
+                                      })}
                                     </span>
                                   </span>
                                 </HoverTip>
@@ -1858,34 +1959,63 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
 
                         <div className="flex items-center justify-end gap-2 flex-wrap shrink-0">
                           {hasDirectOption && (
-                            <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 border border-slate-200/80 shrink-0">
-                              <HoverTip label={t('agents.mode_gateway')}>
+                            <div
+                              role="tablist"
+                              aria-label={t('agents.mode_switcher_aria')}
+                              className="inline-grid grid-cols-2 p-[2px] h-[30px] rounded-[9px] bg-slate-200/75 dark:bg-canvas/90 ring-1 ring-inset ring-black/[0.05] dark:ring-white/[0.06] shrink-0 select-none"
+                            >
+                              <HoverTip
+                                label={
+                                  isGatewayActive
+                                    ? t('agents.mode_gateway_active_tip')
+                                    : t('agents.mode_gateway_tip')
+                                }
+                              >
                                 <button
                                   type="button"
+                                  role="tab"
+                                  aria-selected={curView === 'gateway'}
                                   onClick={() => setViewMode((prev) => ({ ...prev, [ag.id]: 'gateway' }))}
-                                  aria-label={t('agents.mode_gateway')}
-                                  className={`inline-flex items-center justify-center px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                                  className={`w-full h-full min-w-[56px] inline-flex items-center justify-center gap-1 px-2.5 rounded-[7px] text-xs font-medium leading-none whitespace-nowrap transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 ${
                                     curView === 'gateway'
-                                      ? 'bg-panel text-label-emerald-600 shadow-2xs'
-                                      : 'text-label-slate-400 hover:text-label-slate-700'
+                                      ? 'bg-white dark:bg-slate-100 text-label-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.09),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.12)]'
+                                      : 'text-label-slate-500 dark:text-zinc-400 hover:text-label-slate-800 dark:hover:text-zinc-200'
                                   }`}
                                 >
-                                  <Zap className="w-3.5 h-3.5" />
+                                  {isGatewayActive && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                                    />
+                                  )}
+                                  <span>{t('agents.mode_short_gateway')}</span>
                                 </button>
                               </HoverTip>
-                              <HoverTip label={t('agents.mode_direct', { count: compatProviders.length })}>
+                              <HoverTip
+                                label={
+                                  isDirectActive
+                                    ? t('agents.mode_direct_active_tip', { count: compatProviders.length })
+                                    : t('agents.mode_direct_tip', { count: compatProviders.length })
+                                }
+                              >
                                 <button
                                   type="button"
+                                  role="tab"
+                                  aria-selected={curView === 'direct'}
                                   onClick={() => setViewMode((prev) => ({ ...prev, [ag.id]: 'direct' }))}
-                                  aria-label={t('agents.mode_direct', { count: compatProviders.length })}
-                                  className={`inline-flex items-center justify-center gap-0.5 px-2 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                                  className={`w-full h-full min-w-[56px] inline-flex items-center justify-center gap-1 px-2.5 rounded-[7px] text-xs font-medium leading-none whitespace-nowrap transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
                                     curView === 'direct'
-                                      ? 'bg-panel text-label-sky-600 shadow-2xs'
-                                      : 'text-label-slate-400 hover:text-label-slate-700'
+                                      ? 'bg-white dark:bg-slate-100 text-label-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.09),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.12)]'
+                                      : 'text-label-slate-500 dark:text-zinc-400 hover:text-label-slate-800 dark:hover:text-zinc-200'
                                   }`}
                                 >
-                                  <Link2 className="w-3.5 h-3.5" />
-                                  <span>{compatProviders.length}</span>
+                                  {isDirectActive && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0"
+                                    />
+                                  )}
+                                  <span>{t('agents.mode_short_direct')}</span>
                                 </button>
                               </HoverTip>
                             </div>
@@ -1959,103 +2089,99 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                             </HoverTip>
                           )}
 
-                          {curView === 'gateway' ? (() => {
-                            const isSynced = isGatewayActive && liveAg?.active_model === curGwModel
-                            const tipText =
-                              action === 'apply'
-                                ? t('common.configuring')
-                                : isSynced
-                                ? t('agents.btn_gateway_synced')
-                                : isGatewayActive
-                                ? t('agents.btn_update_gateway_model')
-                                : t('agents.btn_enable_gateway')
-                            return (
-                              <HoverTip label={tipText} align="right">
+                          {isConnected && isViewingOtherMode && (
+                            curView === 'gateway' ? (
+                              <HoverTip label={t('agents.btn_enable_gateway')} align="right">
                                 <button
                                   type="button"
-                                  data-tour="agent-connect"
                                   onClick={() => handleApplyGateway(ag.id, curGwModel)}
-                                  disabled={action === 'apply'}
-                                  aria-label={tipText}
-                                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all shadow-2xs cursor-pointer active:scale-95 shrink-0 ${
-                                    isSynced
-                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/20'
-                                      : isGatewayActive
-                                      ? 'bg-violet-600 hover:bg-violet-700 text-white shadow-violet-600/20'
-                                      : 'bg-panel hover:bg-emerald-600 text-label-slate-700 hover:text-white border border-slate-300/90 hover:border-emerald-600'
-                                  }`}
+                                  disabled={isToggleBusy}
+                                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer active:scale-95 disabled:opacity-60 shrink-0"
                                 >
                                   {action === 'apply' ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : isSynced ? (
-                                    <>
-                                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                      <span>{t('agents.btn_short_synced')}</span>
-                                    </>
                                   ) : (
-                                    <>
-                                      <Zap className="w-3.5 h-3.5" />
-                                      <span>{isGatewayActive ? t('agents.btn_short_update') : t('agents.btn_short_enable')}</span>
-                                    </>
+                                    <Zap className="w-3.5 h-3.5" />
                                   )}
+                                  <span>{t('agents.btn_switch_to_gateway')}</span>
                                 </button>
                               </HoverTip>
-                            )
-                          })() : (() => {
-                            const isSynced =
-                              isDirectActive &&
-                              activeDirectProv === selectedProvObj?.name &&
-                              (liveAg?.active_model || '') === (curDirectModel || '')
-                            const tipText =
-                              action === 'direct'
-                                ? t('common.writing')
-                                : isSynced
-                                ? t('agents.btn_direct_synced')
-                                : isDirectActive
-                                ? t('agents.btn_update_direct')
-                                : t('agents.btn_apply_direct')
-                            return (
-                              <HoverTip label={tipText} align="right">
+                            ) : (
+                              <HoverTip label={t('agents.btn_apply_direct')} align="right">
                                 <button
                                   type="button"
-                                  disabled={
-                                    !selectedProvObj ||
-                                    switchingKey === `${ag.id}:${selectedProvObj?.name}` ||
-                                    action === 'direct'
-                                  }
-                                  data-tour="agent-connect"
+                                  disabled={!selectedProvObj || isToggleBusy}
                                   onClick={() => {
                                     if (!selectedProvObj) return
                                     handleApplyDirectProvider(ag.id, selectedProvObj.name, curDirectModel)
                                   }}
-                                  aria-label={tipText}
-                                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all shadow-2xs cursor-pointer active:scale-95 disabled:opacity-60 shrink-0 ${
-                                    isSynced
-                                      ? 'bg-sky-600 hover:bg-sky-700 text-white shadow-sky-600/20'
-                                      : isDirectActive
-                                      ? 'bg-violet-600 hover:bg-violet-700 text-white shadow-violet-600/20'
-                                      : 'bg-panel hover:bg-sky-600 text-label-slate-700 hover:text-white border border-slate-300/90 hover:border-sky-600'
-                                  }`}
+                                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer active:scale-95 disabled:opacity-60 shrink-0"
                                 >
                                   {action === 'direct' ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : isSynced ? (
-                                    <>
-                                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                      <span>{t('agents.btn_short_synced')}</span>
-                                    </>
                                   ) : (
-                                    <>
-                                      <Link2 className="w-3.5 h-3.5" />
-                                      <span>{isDirectActive ? t('agents.btn_short_update') : t('agents.btn_short_connect')}</span>
-                                    </>
+                                    <Link2 className="w-3.5 h-3.5" />
                                   )}
+                                  <span>{t('agents.btn_switch_to_direct')}</span>
                                 </button>
+                              </HoverTip>
+                            )
+                          )}
+
+                          {(() => {
+                            const canEnableCurrentView = curView === 'gateway' || Boolean(selectedProvObj)
+                            const switchDisabled = isToggleBusy || (!isConnected && !canEnableCurrentView)
+                            const switchTip = isToggleBusy
+                              ? action === 'restore'
+                                ? t('common.restoring')
+                                : t('common.configuring')
+                              : isConnected
+                              ? t('agents.toggle_disable_restore', { name: ag.name })
+                              : curView === 'direct' && selectedProvObj
+                              ? t('agents.toggle_enable_direct', { name: ag.name, provider: selectedProvObj.name })
+                              : t('agents.toggle_enable_gateway', { name: ag.name })
+                            return (
+                              <HoverTip label={switchTip} align="right">
+                                <label
+                                  data-tour="agent-connect"
+                                  className={`relative inline-flex items-center shrink-0 ${
+                                    switchDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    aria-label={switchTip}
+                                    checked={isConnected}
+                                    disabled={switchDisabled}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        if (curView === 'direct' && selectedProvObj) {
+                                          void handleApplyDirectProvider(ag.id, selectedProvObj.name, curDirectModel)
+                                        } else {
+                                          void handleApplyGateway(ag.id, curGwModel)
+                                        }
+                                      } else {
+                                        handleRestore(
+                                          ag.id,
+                                          ag.name,
+                                          liveAg ? liveAg.config_path : ag.sub,
+                                          liveAg?.backup_exists
+                                        )
+                                      }
+                                    }}
+                                    className="sr-only peer"
+                                  />
+                                  <div
+                                    className={`w-10 h-5.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-[18px] peer-checked:after:border-white after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:shadow-2xs after:transition-all ${
+                                      isDirectActive ? 'peer-checked:bg-sky-500' : 'peer-checked:bg-emerald-500'
+                                    }`}
+                                  ></div>
+                                </label>
                               </HoverTip>
                             )
                           })()}
 
-                          {(canRunOrTest || canRestore || isAgy) && (
+                          {(canRunOrTest || canRestoreOrphanBackup || isAgy) && (
                             <>
                               <span className="w-px h-5 bg-slate-200/80 mx-0.5 hidden sm:inline-block" />
                               <div className="flex items-center gap-1.5">
@@ -2105,8 +2231,8 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                                   </HoverTip>
                                 )}
 
-                                {canRestore && (
-                                  <HoverTip label={action === 'restore' ? t('common.restoring') : t('agents.btn_restore')} align="right">
+                                {canRestoreOrphanBackup && (
+                                  <HoverTip label={action === 'restore' ? t('common.restoring') : t('agents.btn_restore_backup')} align="right">
                                     <button
                                       onClick={() =>
                                         handleRestore(
@@ -2117,7 +2243,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                                         )
                                       }
                                       disabled={action === 'restore'}
-                                      aria-label={t('agents.btn_restore')}
+                                      aria-label={t('agents.btn_restore_backup')}
                                       className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200/90 bg-panel hover:bg-rose-50 hover:border-rose-200 text-label-slate-600 hover:text-label-rose-600 text-[11px] font-medium transition-colors cursor-pointer"
                                     >
                                       {action === 'restore' ? (
@@ -2125,7 +2251,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({ onNavigateTab }) => {
                                       ) : (
                                         <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                                       )}
-                                      <span className="hidden xl:inline">{t('agents.btn_restore')}</span>
+                                      <span className="hidden xl:inline">{t('agents.btn_restore_backup')}</span>
                                     </button>
                                   </HoverTip>
                                 )}

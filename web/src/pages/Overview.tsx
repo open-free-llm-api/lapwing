@@ -31,6 +31,7 @@ import {
   OpenClawIcon,
   HermesIcon,
   PiIcon,
+  AntigravityIcon,
   getProviderIcon,
 } from '../components/ProviderIcons'
 import { OverviewSetup, SetupAgentNudge } from '../components/OverviewSetup'
@@ -455,8 +456,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     if (!config?.providers) return stats?.upstream_count ?? 0
     const activeList = config.active_providers
     if (activeList === null || activeList === undefined) return config.providers.length
-    const activeSet = new Set(activeList)
-    return config.providers.filter((p) => activeSet.has(p.name)).length
+    const activeSet = new Set(activeList.map((n) => n.toLowerCase()))
+    return config.providers.filter((p) => activeSet.has(p.name.toLowerCase())).length
   }, [config, stats?.upstream_count])
 
   if (loadState !== 'ready' || !stats?.setup_activity || !config) {
@@ -469,7 +470,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     </section>
   }
   const agentConnectedForSetup = agentList.some(
-    (a) => a.supports_proxy !== false && a.integration_mode !== 'config_only' && (a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured')),
+    (a) =>
+      a.supports_proxy !== false &&
+      a.integration_mode !== 'config_only' &&
+      (a.active_mode === 'gateway' || a.active_mode === 'direct_provider' || (!a.active_mode && a.status === 'configured')),
   )
   // The gateway is live once the Playground answers (or a real agent
   // request succeeds); connecting an agent is a follow-up, not a gate.
@@ -648,13 +652,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             stats?.available_models !== undefined
               ? stats.available_models
               : config?.providers
-              ? config.providers.reduce((acc, p) => {
-                  const avail =
-                    p.models?.filter((m) =>
-                      p.model_status?.[m] !== undefined ? p.model_status[m].available : true
-                    ).length || 0
-                  return acc + avail
-                }, 0)
+              ? (() => {
+                  const activeList = config.active_providers
+                  const activeLower = activeList ? new Set(activeList.map((n) => n.toLowerCase())) : null
+                  const unique = new Set<string>()
+                  config.providers.forEach((p) => {
+                    if (activeLower && !activeLower.has(p.name.toLowerCase())) return
+                    ;(p.models || []).forEach((m) => {
+                      const st = p.model_status?.[m]
+                      if (st === undefined || st.available !== false) unique.add(m)
+                    })
+                  })
+                  return unique.size
+                })()
               : 0
           return (
             <div className="bg-panel p-3.5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
@@ -1029,19 +1039,28 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             { id: 'openclaw', name: 'OpenClaw', icon: <OpenClawIcon className="w-7 h-7 shrink-0" /> },
             { id: 'hermes', name: 'Hermes Agent', icon: <HermesIcon className="w-7 h-7 shrink-0" /> },
             { id: 'pi', name: 'Pi', icon: <PiIcon className="w-7 h-7 shrink-0" /> },
+            { id: 'agy', name: 'Antigravity CLI', icon: <AntigravityIcon className="w-7 h-7 shrink-0" /> },
           ].map((item) => {
             const liveAg = agentList.find((a) => a.id === item.id)
+            const isGateway = liveAg?.active_mode === 'gateway' || (!liveAg?.active_mode && liveAg?.status === 'configured')
+            const isDirect = !isGateway && liveAg?.active_mode === 'direct_provider'
             return {
               ...item,
               liveAg,
-              active: liveAg?.status === 'configured',
+              isGateway,
+              isDirect,
+              active: isGateway || isDirect,
               installed: liveAg ? liveAg.cli_installed !== false : true,
             }
           }).sort((a, b) => {
             const score = (x: { active: boolean; installed: boolean }) => (x.active ? 2 : x.installed ? 1 : 0)
             return score(b) - score(a)
           })
-          const visibleAgents = proxyAgents.slice(0, 6)
+          const installedCount = proxyAgents.filter((a) => a.installed).length
+          const connectedCount = proxyAgents.filter((a) => a.installed && a.active).length
+          const MAX_HOME_AGENTS = 5
+          const visibleAgents = proxyAgents.slice(0, MAX_HOME_AGENTS)
+          const hiddenCount = Math.max(0, proxyAgents.length - visibleAgents.length)
           return (
             <div className="lg:col-span-5 xl:col-span-4 bg-panel p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
               <div>
@@ -1049,7 +1068,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <Layers className="w-4 h-4 text-label-violet-600 shrink-0" />
                     <h3 className="text-sm font-bold text-label-slate-900 truncate">
-                      {t('overview.connected_agents')} ({proxyAgents.filter((a) => a.active).length}/{proxyAgents.length})
+                      {t('overview.connected_agents')} ({connectedCount}/{installedCount > 0 ? installedCount : proxyAgents.length})
                     </h3>
                   </div>
                   <button
@@ -1072,68 +1091,101 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       {t('overview.detect_agents')}
                     </button>
                   ) : (
-                    visibleAgents.map((item) => {
-                      const isBusy = Boolean(togglingAgents[item.id])
-                      return (
-                        <div
-                          key={item.id}
-                          className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl border transition-all min-w-0 ${
-                            item.installed
-                              ? 'border-slate-100 hover:border-slate-200'
-                              : 'border-dashed border-slate-200 bg-slate-50/75'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className={item.installed ? 'shrink-0' : 'grayscale opacity-45 shrink-0'}>{item.icon}</div>
-                            <h4 className={`text-xs font-bold leading-tight truncate ${item.installed ? 'text-label-slate-900' : 'text-label-slate-400'}`}>
-                              {item.name}
-                            </h4>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {!item.installed ? (
-                              <button
-                                type="button"
-                                onClick={() => onNavigateTab && onNavigateTab('agents')}
-                                className="px-2 py-0.5 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-label-slate-600 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
-                                title={t('agents.install_prompt', { name: item.name })}
-                              >
-                                {t('agents.btn_go_install')}
-                              </button>
-                            ) : (
-                              <>
-                                <span
-                                  className={`flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
-                                    item.active ? 'text-label-emerald-600' : 'text-label-slate-400'
-                                  }`}
+                    <>
+                      {visibleAgents.map((item) => {
+                        const isBusy = Boolean(togglingAgents[item.id])
+                        const statusText = item.isDirect
+                          ? t('overview.agent_direct')
+                          : item.isGateway
+                          ? t('overview.agent_connected')
+                          : t('overview.status_unconnected')
+                        const statusTitle = item.isDirect && item.liveAg?.active_provider
+                          ? t('overview.agent_direct_title', { provider: item.liveAg.active_provider })
+                          : undefined
+                        return (
+                          <div
+                            key={item.id}
+                            className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl border transition-all min-w-0 ${
+                              item.installed
+                                ? 'border-slate-100 hover:border-slate-200'
+                                : 'border-dashed border-slate-200 bg-slate-50/75'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className={item.installed ? 'shrink-0' : 'grayscale opacity-45 shrink-0'}>{item.icon}</div>
+                              <h4 className={`text-xs font-bold leading-tight truncate ${item.installed ? 'text-label-slate-900' : 'text-label-slate-400'}`}>
+                                {item.name}
+                              </h4>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {!item.installed ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigateTab && onNavigateTab('agents')}
+                                  className="px-2 py-0.5 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-label-slate-600 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+                                  title={t('agents.install_prompt', { name: item.name })}
                                 >
+                                  {t('agents.btn_go_install')}
+                                </button>
+                              ) : (
+                                <>
                                   <span
-                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                      item.active ? 'bg-emerald-500' : 'bg-slate-300'
+                                    title={statusTitle}
+                                    className={`flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                                      item.isDirect
+                                        ? 'text-label-sky-600'
+                                        : item.isGateway
+                                        ? 'text-label-emerald-600'
+                                        : 'text-label-slate-400'
                                     }`}
-                                  ></span>
-                                  {item.active ? t('overview.agent_connected') : t('overview.status_unconnected')}
-                                </span>
-                                <label
-                                  className={`relative inline-flex items-center ${
-                                    isBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    aria-label={t('overview.toggle_agent', { name: item.name })}
-                                    checked={item.active}
-                                    disabled={isBusy}
-                                    onChange={(e) => handleToggleAgent(item.id, item.name, e.target.checked, item.liveAg)}
-                                    className="sr-only peer"
-                                  />
-                                  <div className="w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500"></div>
-                                </label>
-                              </>
-                            )}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        item.isDirect
+                                          ? 'bg-sky-500'
+                                          : item.isGateway
+                                          ? 'bg-emerald-500'
+                                          : 'bg-slate-300'
+                                      }`}
+                                    ></span>
+                                    {statusText}
+                                  </span>
+                                  <label
+                                    className={`relative inline-flex items-center ${
+                                      isBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      aria-label={t('overview.toggle_agent', { name: item.name })}
+                                      checked={item.active}
+                                      disabled={isBusy}
+                                      onChange={(e) => handleToggleAgent(item.id, item.name, e.target.checked, item.liveAg)}
+                                      className="sr-only peer"
+                                    />
+                                    <div
+                                      className={`w-8 h-4.5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all ${
+                                        item.isDirect ? 'peer-checked:bg-sky-500' : 'peer-checked:bg-emerald-500'
+                                      }`}
+                                    ></div>
+                                  </label>
+                                </>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      )
-                    })
+                        )
+                      })}
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab && onNavigateTab('agents')}
+                          className="w-full flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 hover:bg-violet-50/60 hover:border-violet-200 text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors cursor-pointer"
+                        >
+                          <span>{t('overview.more_agents', { total: proxyAgents.length, hidden: hiddenCount })}</span>
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -1185,14 +1237,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             {config?.providers && config.providers.length > 0 ? (
               config.providers.slice(0, 5).map((p, idx) => {
                 const activeList = config.active_providers
-                const isActive =
-                  activeList === null || activeList === undefined
-                    ? true
-                    : activeList.includes(p.name)
+                const lowerName = p.name.toLowerCase()
                 const activeIdx =
                   activeList === null || activeList === undefined
                     ? idx
-                    : activeList.indexOf(p.name)
+                    : activeList.findIndex((n) => n.toLowerCase() === lowerName)
+                const isActive =
+                  activeList === null || activeList === undefined ? true : activeIdx !== -1
                 const priorityLabel = isActive && activeIdx >= 0 ? `P${activeIdx + 1}` : 'OFF'
                 const pStat = stats?.providers?.find((sp) => sp.name === p.name)
                 const isDegraded =

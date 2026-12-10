@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { api, GatewayConfig, ProviderConfig, LogItem } from '../api'
+import { api, GatewayConfig, ProviderConfig, ProviderHealth, LogItem } from '../api'
 import {
   Plus,
   Edit2,
@@ -36,7 +36,18 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../i18n'
-import { GcpIcon, AiStudioIcon, OpenRouterIcon, NvidiaIcon, DeepSeekIcon, getProviderIcon } from '../components/ProviderIcons'
+import {
+  GcpIcon,
+  AiStudioIcon,
+  OpenRouterIcon,
+  NvidiaIcon,
+  DeepSeekIcon,
+  AnthropicIcon,
+  OpenAIIcon,
+  GroqIcon,
+  OpenCodeMark,
+  getProviderIcon,
+} from '../components/ProviderIcons'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { ModalSurface } from '../components/ModalSurface'
 import { CustomSelect } from '../components/CustomSelect'
@@ -342,6 +353,37 @@ const vertexHostForLocation = (location?: string): string => {
   return `https://${loc}-aiplatform.googleapis.com`
 }
 
+type ProviderPresetId =
+  | 'deepseek'
+  | 'anthropic'
+  | 'openai_chat'
+  | 'openai_responses'
+  | 'openrouter'
+  | 'groq'
+  | 'opencode'
+  | 'opencode_go'
+  | 'aistudio'
+  | 'vertex'
+  | 'nvidia'
+  | 'custom'
+
+const inferProviderPreset = (type?: string, baseURL?: string): ProviderPresetId | null => {
+  const t = (type || '').trim().toLowerCase()
+  const u = (baseURL || '').trim().toLowerCase()
+  if (t === 'gcp_vertex_ai' || t === 'vertex_ai' || t === 'gcp') return 'vertex'
+  if (t === 'google_ai_studio' || t === 'ai_studio') return 'aistudio'
+  if (u.includes('opencode.ai/inference/go') || u.includes('opencode.ai/zen/go')) return 'opencode_go'
+  if (u.includes('opencode.ai/zen') || u.includes('opencode.ai/inference')) return 'opencode'
+  if (u.includes('deepseek.com')) return 'deepseek'
+  if (u.includes('openrouter.ai')) return 'openrouter'
+  if (u.includes('groq.com')) return 'groq'
+  if (u.includes('nvidia.com')) return 'nvidia'
+  if (t === 'anthropic' || t === 'anthropic_messages' || u.includes('anthropic.com')) return 'anthropic'
+  if (t === 'openai_responses' || t === 'responses') return 'openai_responses'
+  if (u.includes('api.openai.com')) return 'openai_chat'
+  return null
+}
+
 interface ProviderItem {
   id: string
   label?: string
@@ -377,6 +419,7 @@ interface ProvidersPageProps {
   onNavigateTab?: (tab: string, extra?: any) => void
   onOpenCloudImport?: (mode: 'vault' | 'catalog') => void
   cloudRefreshNonce?: number
+  onConfigSaved?: () => Promise<void> | void
   onNotify?: (text: string, type?: 'success' | 'info' | 'error') => void
 }
 
@@ -389,6 +432,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   onNavigateTab,
   onOpenCloudImport,
   cloudRefreshNonce,
+  onConfigSaved,
   onNotify,
 }) => {
   const { t } = useTranslation()
@@ -408,8 +452,10 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     }
   }, [initialSelectedId])
 
+  const batchBusyRef = useRef(false)
+
   useEffect(() => {
-    if (!cloudRefreshNonce) return
+    if (!cloudRefreshNonce || batchBusyRef.current) return
     void loadConfigData()
   }, [cloudRefreshNonce])
 
@@ -471,6 +517,8 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   }, [])
   const [isFetchingModels, setIsFetchingModels] = useState(false)
 
+  const [selectedPreset, setSelectedPreset] = useState<ProviderPresetId | null>('deepseek')
+  const [showEndpointConfig, setShowEndpointConfig] = useState(false)
   const [formName, setFormName] = useState('')
   const [formLabel, setFormLabel] = useState('')
   const [formType, setFormType] = useState('openai_chat')
@@ -557,6 +605,11 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     else closeAddModal()
   }
   const [rawConfig, setRawConfig] = useState<GatewayConfig | null>(null)
+  const [liveProviderHealth, setLiveProviderHealth] = useState<Record<string, ProviderHealth>>({})
+  const cardDirtyEnabledRef = useRef<{ provider: string; overrides: Record<string, boolean> }>({
+    provider: '',
+    overrides: {},
+  })
 
   const [cardModelStatus, setCardModelStatus] = useState<
     Record<
@@ -595,6 +648,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   const cardFetchedExtraModelsRef = useRef<{ provider: string; models: string[] }>({ provider: '', models: [] })
   const [cardFetching, setCardFetching] = useState(false)
   const [cardSaving, setCardSaving] = useState(false)
+  batchBusyRef.current = cardBatchTesting || bulkTesting || isBatchTesting
   const [cardBatchProgress, setCardBatchProgress] = useState<{
     total: number
     completed: number
@@ -648,6 +702,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     setCardStatusFilter('available')
     cardFetchSequence.current++
     cardFetchedExtraModelsRef.current = { provider: '', models: [] }
+    cardDirtyEnabledRef.current = { provider: selectedId, overrides: {} }
     setCardFetching(false)
   }, [selectedId, cancelCardBatchProbe])
 
@@ -663,6 +718,10 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         cardFetchedExtraModelsRef.current.provider === prov.name
           ? cardFetchedExtraModelsRef.current.models
           : []
+      const dirtyOverrides =
+        cardDirtyEnabledRef.current.provider === prov.name
+          ? cardDirtyEnabledRef.current.overrides
+          : {}
       const mergedList = Array.from(new Set([...prov.models, ...extraModels]))
       const next: Record<
         string,
@@ -675,6 +734,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       > = {}
       mergedList.forEach((m) => {
         const saved = prov.model_status?.[m]
+        const hasDirty = Object.prototype.hasOwnProperty.call(dirtyOverrides, m)
         next[m] = {
           status: saved
             ? !saved.available
@@ -685,7 +745,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             : 'idle',
           latency: saved?.latency_ms,
           error: saved?.error,
-          enabled: saved !== undefined ? saved.available : true,
+          enabled: hasDirty ? dirtyOverrides[m] : saved !== undefined ? saved.available : true,
         }
       })
       setCardModelStatus(next)
@@ -844,6 +904,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         persist: true,
       })
       if (res.status !== 'skipped') {
+        if (cardDirtyEnabledRef.current.provider === targetProviderName) {
+          delete cardDirtyEnabledRef.current.overrides[modelName]
+        }
         applyLocalModelProbeStatus(targetProviderName, modelName, {
           available: res.status === 'healthy',
           latencyMs: res.latency_ms,
@@ -854,11 +917,21 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           setConnectionTests((prev) =>
             prev[targetProviderName]?.ok === false ? { ...prev, [targetProviderName]: { busy: false, message: '' } } : prev
           )
+          setLiveProviderHealth((prev) => ({
+            ...prev,
+            [targetProviderName]: {
+              ...(prev[targetProviderName] || { name: targetProviderName, type: prov.type, active: true, success_rate: 100 }),
+              status: 'healthy',
+              last_error: '',
+              last_latency_ms: res.latency_ms || 0,
+            },
+          }))
           clearRowTestResult(targetProviderName)
         } else if (res.provider_disabled) {
           applyLocalProviderDisabled(targetProviderName)
           showToast(t('providers.toast_auto_disabled_zero_models', { name: targetProviderName }), 'info')
         }
+        void onConfigSaved?.()
       }
       if (selectedIdRef.current !== targetProviderName) return
       setCardModelStatus((prev) => ({
@@ -875,9 +948,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       setCardModelStatus((prev) => ({
         ...prev,
         [modelName]: {
+          ...(prev[modelName] || { enabled: true }),
           status: 'error',
           error: err.message || String(err),
-          enabled: false,
         },
       }))
     }
@@ -1139,8 +1212,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         model_status: statusMap,
       })
       cardFetchedExtraModelsRef.current = { provider: '', models: [] }
+      cardDirtyEnabledRef.current = { provider: prov.name, overrides: {} }
       clearRowTestResult(prov.name)
-      await loadConfigData()
+      await loadConfigData(true)
       showToast(
         saveRes?.provider_disabled
           ? t('providers.toast_save_status_disabled', { name: prov.name })
@@ -1157,11 +1231,18 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   const handleCardToggleModelEnabled = (modelName: string) => {
     setCardModelStatus((prev) => {
       const current = prev[modelName] || { status: 'idle', enabled: true }
+      const nextEnabled = !current.enabled
+      if (selectedIdRef.current) {
+        if (cardDirtyEnabledRef.current.provider !== selectedIdRef.current) {
+          cardDirtyEnabledRef.current = { provider: selectedIdRef.current, overrides: {} }
+        }
+        cardDirtyEnabledRef.current.overrides[modelName] = nextEnabled
+      }
       return {
         ...prev,
         [modelName]: {
           ...current,
-          enabled: !current.enabled,
+          enabled: nextEnabled,
         },
       }
     })
@@ -1170,9 +1251,15 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   const handleCardDisableAllFailed = () => {
     setCardModelStatus((prev) => {
       const next = { ...prev }
+      if (selectedIdRef.current && cardDirtyEnabledRef.current.provider !== selectedIdRef.current) {
+        cardDirtyEnabledRef.current = { provider: selectedIdRef.current, overrides: {} }
+      }
       Object.keys(next).forEach((m) => {
         if (next[m].status === 'error') {
-          next[m].enabled = false
+          next[m] = { ...next[m], enabled: false }
+          if (selectedIdRef.current) {
+            cardDirtyEnabledRef.current.overrides[m] = false
+          }
         }
       })
       return next
@@ -1358,6 +1445,8 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     setCopiedModalKey(false)
     setIsRevealingCreds(false)
     setNewModelInput('')
+    setSelectedPreset('deepseek')
+    setShowEndpointConfig(false)
     setFormName(nextUniqueProviderName('deepseek'))
     setFormLabel('')
     setFormType('openai_chat')
@@ -1407,6 +1496,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     setCopiedModalKey(false)
     setIsRevealingCreds(false)
     setNewModelInput('')
+    const inferredPreset = src ? inferProviderPreset(src.type, src.base_url) : 'vertex'
+    setSelectedPreset(inferredPreset)
+    setShowEndpointConfig(!inferredPreset || inferredPreset === 'custom')
     setFormName(nextUniqueProviderName(basePrefix))
     setFormLabel('')
     setFormType(src ? normalizeFormProviderType(src.type) : 'gcp_vertex_ai')
@@ -1620,6 +1712,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     const id = targetId || selectedProvider?.id || ''
     const p = rawConfig?.providers?.find((item) => item.name === id)
     setModalMode('edit')
+    setShowEndpointConfig(true)
     setShowKey(false)
     setCopiedModalKey(false)
     setNewModelInput('')
@@ -1697,7 +1790,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         active_providers: updatedActive
       }
       await api.saveConfig(newConfig)
-      await loadConfigData()
+      await loadConfigData(true)
       if (selectedId === providerName) {
         setSelectedId(updatedProviders[0]?.name || '')
         setTestResult('')
@@ -1726,7 +1819,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         providers: updatedProviders,
         active_providers: updatedActive,
       })
-      await loadConfigData()
+      await loadConfigData(true)
       setCheckedProviderIds((prev) => prev.filter((id) => !removeSet.has(id)))
       if (selectedId && removeSet.has(selectedId)) {
         setSelectedId('')
@@ -1757,17 +1850,17 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
       const currentActive = getEffectiveActiveList(current)
       let updatedActive: string[]
       if (nextEnabled) {
-        updatedActive = currentActive.includes(providerName)
+        updatedActive = currentActive.some((n) => n.toLowerCase() === providerName.toLowerCase())
           ? currentActive
           : [...currentActive, providerName]
       } else {
-        updatedActive = currentActive.filter((n) => n !== providerName)
+        updatedActive = currentActive.filter((n) => n.toLowerCase() !== providerName.toLowerCase())
       }
       await api.saveConfig({
         ...current,
         active_providers: updatedActive,
       })
-      await loadConfigData()
+      await loadConfigData(true)
       showToast(
         nextEnabled
           ? t('providers.toast_provider_enabled', { name: providerName })
@@ -1792,13 +1885,13 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     setIsSaving(true)
     try {
       const current = (await api.getConfig()).config
-      const rest = getEffectiveActiveList(current).filter((n) => n !== providerName)
+      const rest = getEffectiveActiveList(current).filter((n) => n.toLowerCase() !== providerName.toLowerCase())
       const updatedActive = [providerName, ...rest]
       await api.saveConfig({
         ...current,
         active_providers: updatedActive,
       })
-      await loadConfigData()
+      await loadConfigData(true)
       showToast(t('providers.toast_set_primary_ok', { name: providerName }), 'success')
     } catch (err: any) {
       showToast(err.message || t('providers.toast_set_primary_err'), 'error')
@@ -1807,12 +1900,22 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     }
   }
 
-  const loadConfigData = async () => {
+  const loadConfigData = async (notifyParent = false) => {
     setConfigLoadError(null)
     try {
-      const res = await api.getConfig()
+      const [res, statsRes] = await Promise.all([api.getConfig(), api.getStats().catch(() => null)])
       if (res && res.config) {
         setRawConfig(res.config)
+      }
+      if (statsRes?.providers) {
+        const nextHealth: Record<string, ProviderHealth> = {}
+        statsRes.providers.forEach((hp) => {
+          if (hp?.name) nextHealth[hp.name] = hp
+        })
+        setLiveProviderHealth(nextHealth)
+      }
+      if (notifyParent) {
+        void onConfigSaved?.()
       }
     } catch (e: any) {
       console.error(e)
@@ -1895,27 +1998,39 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
     return rawConfig.providers.map((p) => {
       let icon = <Server className="w-5 h-5 shrink-0 text-label-violet-500" />
       let typeLabel = t('providers.type_openai_compat')
-      if (p.name.includes('gcp') || p.type.includes('vertex')) {
+      const lowerNameForIcon = p.name.toLowerCase()
+      const lowerBaseForIcon = (p.base_url || '').toLowerCase()
+      if (lowerNameForIcon.includes('gcp') || p.type.includes('vertex')) {
         icon = <GcpIcon className="w-5 h-5 shrink-0" />
         typeLabel = 'Google Cloud'
-      } else if (p.name.includes('aistudio') || p.type.includes('studio') || p.name.includes('gemini')) {
+      } else if (lowerNameForIcon.includes('aistudio') || p.type.includes('studio') || lowerNameForIcon.includes('gemini')) {
         icon = <AiStudioIcon className="w-5 h-5 shrink-0" />
         typeLabel = 'AI Studio'
-      } else if (p.name.includes('openrouter')) {
+      } else if (lowerNameForIcon.includes('openrouter') || lowerBaseForIcon.includes('openrouter.ai')) {
         icon = <OpenRouterIcon className="w-5 h-5 shrink-0" />
         typeLabel = 'OpenRouter'
-      } else if (p.name.includes('nvidia')) {
+      } else if (lowerNameForIcon.includes('nvidia') || lowerBaseForIcon.includes('nvidia.com')) {
         icon = <NvidiaIcon className="w-5 h-5 shrink-0" />
         typeLabel = 'NVIDIA'
-      } else if (p.name.includes('deepseek')) {
+      } else if (lowerNameForIcon.includes('deepseek') || lowerBaseForIcon.includes('deepseek.com')) {
         icon = <DeepSeekIcon className="w-5 h-5 shrink-0" />
         typeLabel = 'DeepSeek'
+      } else if (lowerNameForIcon.includes('opencode') || lowerBaseForIcon.includes('opencode.ai')) {
+        icon = <OpenCodeMark className="w-4 h-4 shrink-0 text-label-slate-800" />
+        typeLabel = lowerBaseForIcon.includes('/go/') || lowerNameForIcon.includes('opencode-go') ? 'OpenCode Go' : 'OpenCode'
+      } else if (lowerNameForIcon.includes('groq') || lowerBaseForIcon.includes('groq.com')) {
+        icon = <GroqIcon className="w-5 h-5 shrink-0" />
+        typeLabel = 'Groq'
+      } else if (p.type === 'anthropic' || p.type === 'anthropic_messages' || p.type === 'anthropic_compatible' || lowerNameForIcon.includes('anthropic')) {
+        icon = <AnthropicIcon className="w-5 h-5 shrink-0" />
+        typeLabel = 'Anthropic Messages'
+      } else if (lowerNameForIcon.includes('openai') || lowerBaseForIcon.includes('api.openai.com')) {
+        icon = <OpenAIIcon className="w-5 h-5 shrink-0 text-label-slate-800" />
+        typeLabel = p.type === 'openai_responses' ? 'Responses API' : 'Chat Completions'
       } else if (p.type === 'openai_chat') {
         typeLabel = 'Chat Completions'
       } else if (p.type === 'openai_responses') {
         typeLabel = 'Responses API'
-      } else if (p.type === 'anthropic' || p.type === 'anthropic_messages' || p.type === 'anthropic_compatible') {
-        typeLabel = 'Anthropic Messages'
       }
 
       const availableModelsCount = p.models?.filter((m) => {
@@ -1925,8 +2040,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         return true
       }).length || 0
 
-      const isGcp = isVertexProviderType(p.type) || p.name.includes('gcp')
-      const isAiStudio = p.type.includes('studio') || p.name.includes('aistudio')
+      const lowerName = p.name.toLowerCase()
+      const isGcp = isVertexProviderType(p.type) || lowerName === 'gcp' || lowerName.startsWith('gcp-')
+      const isAiStudio = isAiStudioProviderType(p.type)
       const effectiveAuth = isGcp ? inferProviderAuthType(p) : undefined
       const resolvedLocation = isGcp ? (p.location?.trim() || 'global') : ''
       let resolvedApiUrl = p.base_url || ''
@@ -1974,21 +2090,31 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
             ? t('providers.auth_method_none')
             : t('providers.auth_method_missing_key')
 
-      const activeRank = activeList.indexOf(p.name)
+      const activeRank = activeList.findIndex((n) => n.toLowerCase() === lowerName)
       const isEnabled = hasCredentials && (rawConfig.active_providers == null ? true : activeRank !== -1)
 
-      const statusEntries = p.model_status ? Object.values(p.model_status) : []
+      const modelSet = new Set(p.models || [])
+      const statusEntries = p.model_status
+        ? Object.entries(p.model_status)
+            .filter(([m]) => modelSet.size === 0 || modelSet.has(m))
+            .map(([, st]) => st)
+        : []
       const nonDeprecatedStatusEntries = statusEntries.filter(
         (st) => !(st.available === false && st.error?.startsWith('cloud_deprecated:'))
       )
+      const runtimeHealth = liveProviderHealth[p.name]
       let derivedStatus: 'normal' | 'error' | 'untested' = 'untested'
       if (isGcp && !hasCredentials) {
+        derivedStatus = 'error'
+      } else if (runtimeHealth?.status === 'degraded') {
         derivedStatus = 'error'
       } else if (nonDeprecatedStatusEntries.length > 0) {
         const anyAvail = nonDeprecatedStatusEntries.some((st) => st.available !== false)
         derivedStatus = anyAvail ? 'normal' : 'error'
       } else if (statusEntries.length > 0 && availableModelsCount === 0 && (p.models?.length ?? 0) > 0) {
         derivedStatus = 'error'
+      } else if (runtimeHealth?.status === 'healthy') {
+        derivedStatus = 'normal'
       }
 
       return {
@@ -2017,7 +2143,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         apiUrl: resolvedApiUrl,
       }
     })
-  }, [rawConfig, t, formatLastTested])
+  }, [rawConfig, liveProviderHealth, t, formatLastTested])
 
   const closeDetailDrawer = () => {
     const shouldRestoreFocus = lastRowWasKeyboard.current
@@ -2098,6 +2224,16 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         applyLocalProviderDisabled(target)
         showToast(t('providers.toast_auto_disabled_zero_models', { name: target }), 'info')
       }
+      setLiveProviderHealth((prev) => ({
+        ...prev,
+        [target]: {
+          ...(prev[target] || { name: target, type: '', active: !res.provider_disabled, success_rate: ok ? 100 : 0 }),
+          status: ok ? 'healthy' : 'degraded',
+          last_error: ok ? '' : failErr || '',
+          last_latency_ms: res.latency_ms || 0,
+        },
+      }))
+      void onConfigSaved?.()
       if (!ok) {
         // Refresh full config if server marked intermediate 404 candidates unavailable before final result.
         void loadConfigData()
@@ -2175,20 +2311,24 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
   }
 
   // Apply preset and auto-allocate a unique ID (e.g. gcp, gcp-2, gcp-3).
-  const applyPreset = (
-    preset:
-      | 'deepseek'
-      | 'anthropic'
-      | 'openai_chat'
-      | 'openai_responses'
-      | 'openrouter'
-      | 'groq'
-      | 'opencode'
-      | 'aistudio'
-      | 'vertex'
-      | 'nvidia'
-      | 'custom'
-  ) => {
+  const applyPreset = (preset: ProviderPresetId) => {
+    if (isSaving || isBatchTesting) return
+    const hadUserInput = Boolean(
+      formApiKey.trim() ||
+        formCredentialsJSON.trim() ||
+        formLabel.trim() ||
+        formProjectID.trim() ||
+        newModelInput.trim()
+    )
+    if (!hadUserInput) {
+      originalDraft.current = ''
+    }
+    setSelectedPreset(preset)
+    setShowEndpointConfig(preset === 'custom')
+    setFormAuthType('api_key')
+    setFormCredentialsJSON('')
+    setFormProjectID('')
+    setFormLocation('')
     const setPresetModels = (csv: string) => {
       setFormModels(csv)
       const list = csv.split(',').map((s) => s.trim()).filter(Boolean)
@@ -2236,6 +2376,12 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         setFormType('openai_chat')
         setFormBaseURL('https://opencode.ai/zen/v1')
         setPresetModels('big-pickle, deepseek-v4.1-flash-free')
+        break
+      case 'opencode_go':
+        setFormName(nextUniqueProviderName('opencode-go'))
+        setFormType('openai_chat')
+        setFormBaseURL('https://opencode.ai/inference/go/openai/v1')
+        setPresetModels('deepseek-v4.1-flash, glm-5.3, kimi-k3.1-pro, minimax-m4')
         break
       case 'aistudio':
         setFormName(nextUniqueProviderName('aistudio'))
@@ -2395,7 +2541,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
               type: formType,
               auth_type: isVertex ? formAuthType : undefined,
               base_url: isCredsMode ? undefined : (formBaseURL.trim() || undefined),
-              project_id: resolvedProjectId || undefined,
+              project_id: isVertex ? (resolvedProjectId || undefined) : undefined,
               location: isVertex ? (formLocation.trim() || undefined) : undefined,
               api_key: isCredsMode ? '' : (formApiKey.trim() ? formApiKey.trim() : p.api_key),
               credentials_json: isCredsMode ? credsTrimmed : undefined,
@@ -2416,7 +2562,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         const baseActive = getEffectiveActiveList(current)
         const updatedActive = zeroAvailAfterEdit
           ? baseActive.filter((n) => n.toLowerCase() !== formName.trim().toLowerCase())
-          : !hadCredsBefore && hasCredsAfter && !baseActive.includes(formName.trim())
+          : !hadCredsBefore &&
+              hasCredsAfter &&
+              !baseActive.some((n) => n.toLowerCase() === formName.trim().toLowerCase())
             ? [...baseActive, formName.trim()]
             : current.active_providers
 
@@ -2429,7 +2577,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         await api.saveConfig(newConfig)
         cardFetchedExtraModelsRef.current = { provider: '', models: [] }
         clearRowTestResult(formName.trim())
-        await loadConfigData()
+        await loadConfigData(true)
         setNewModelInput('')
         setIsAddModalOpen(false)
         showToast(
@@ -2462,7 +2610,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
           type: formType,
           ...(isVertex ? { auth_type: formAuthType } : {}),
           base_url: isCredsMode ? undefined : (formBaseURL.trim() || undefined),
-          project_id: resolvedProjectId || undefined,
+          project_id: isVertex ? (resolvedProjectId || undefined) : undefined,
           ...(isVertex && formLocation.trim() ? { location: formLocation.trim() } : {}),
           api_key: isCredsMode ? '' : formApiKey.trim(),
           ...(isCredsMode ? { credentials_json: credsTrimmed } : {}),
@@ -2474,7 +2622,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         const baseActive = getEffectiveActiveList(current)
         const updatedActive = zeroAvailOnAdd
           ? baseActive.filter((n) => n.toLowerCase() !== newProvider.name.toLowerCase())
-          : baseActive.includes(newProvider.name)
+          : baseActive.some((n) => n.toLowerCase() === newProvider.name.toLowerCase())
             ? baseActive
             : [...baseActive, newProvider.name]
 
@@ -2486,7 +2634,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
 
         await api.saveConfig(newConfig)
         clearRowTestResult(formName.trim())
-        await loadConfigData()
+        await loadConfigData(true)
         setSelectedId(newProvider.name)
         setNewModelInput('')
         setIsAddModalOpen(false)
@@ -3268,32 +3416,53 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
               <div className="min-w-0 flex-1 flex items-center gap-2.5 flex-wrap">
                 <span className="shrink-0">{selectedProvider.icon}</span>
                 <h3 className="text-base font-bold text-label-slate-900 break-words min-w-0">{selectedProvider.name}</h3>
-                {selectedProvider.enabled === false ? (
-                  <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-100 text-label-slate-500 text-xs font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
-                    {t('providers.status_disabled')}
-                  </span>
-                ) : selectedProvider.isGcp && selectedProvider.hasCredentials === false ? (
-                  <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-50 text-label-amber-700 text-xs font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                    {t('providers.missing_credentials_warning')}
-                  </span>
-                ) : selectedProvider.status === 'error' ? (
-                  <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-50 text-label-rose-600 text-xs font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                    {t('overview.status_warning')}
-                  </span>
-                ) : selectedProvider.status === 'untested' ? (
-                  <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-100 text-label-slate-600 text-xs font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
-                    {t('providers.status_untested')}
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-label-emerald-600 text-xs font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                    {t('overview.status_normal')}
-                  </span>
-                )}
+                {(() => {
+                  const drawerLive = rowTestResults[selectedProvider.id]
+                  const drawerStatus =
+                    drawerLive?.status === 'ok'
+                      ? 'normal'
+                      : drawerLive?.status === 'fail'
+                      ? 'error'
+                      : selectedProvider.status
+                  if (selectedProvider.enabled === false) {
+                    return (
+                      <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-100 text-label-slate-500 text-xs font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                        {t('providers.status_disabled')}
+                      </span>
+                    )
+                  }
+                  if (selectedProvider.isGcp && selectedProvider.hasCredentials === false) {
+                    return (
+                      <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-50 text-label-amber-700 text-xs font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                        {t('providers.missing_credentials_warning')}
+                      </span>
+                    )
+                  }
+                  if (drawerStatus === 'error') {
+                    return (
+                      <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-50 text-label-rose-600 text-xs font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                        {t('overview.status_warning')}
+                      </span>
+                    )
+                  }
+                  if (drawerStatus === 'untested') {
+                    return (
+                      <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-100 text-label-slate-600 text-xs font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                        {t('providers.status_untested')}
+                      </span>
+                    )
+                  }
+                  return (
+                    <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-label-emerald-600 text-xs font-medium">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                      {t('overview.status_normal')}
+                    </span>
+                  )
+                })()}
                 {selectedProvider.isGcp && (
                   <span className="px-2 py-0.5 rounded-full bg-violet-50 text-label-violet-700 border border-violet-200/70 text-[11px] font-medium">
                     {selectedProvider.authType === 'credentials_json'
@@ -3998,25 +4167,78 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
         </ModalSurface>
       )}
 
-      {isAddModalOpen && (
+      {isAddModalOpen && (() => {
+        const presetEntries: { id: ProviderPresetId; label: string; icon: React.ReactNode }[] = [
+          { id: 'deepseek', label: 'DeepSeek', icon: <DeepSeekIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'anthropic', label: 'Anthropic', icon: <AnthropicIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'openai_chat', label: 'OpenAI (Chat)', icon: <OpenAIIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'openai_responses', label: 'OpenAI (Responses)', icon: <OpenAIIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'openrouter', label: 'OpenRouter', icon: <OpenRouterIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'groq', label: 'Groq', icon: <GroqIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'opencode', label: 'OpenCode Zen', icon: <OpenCodeMark className="w-3 h-3.5 shrink-0" /> },
+          { id: 'opencode_go', label: 'OpenCode Go', icon: <OpenCodeMark className="w-3 h-3.5 shrink-0 text-label-violet-600" /> },
+          { id: 'aistudio', label: 'AI Studio', icon: <AiStudioIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'vertex', label: 'Vertex AI', icon: <GcpIcon className="w-3.5 h-3.5 shrink-0" /> },
+          { id: 'nvidia', label: 'NVIDIA NIM', icon: <NvidiaIcon className="w-3.5 h-3.5 shrink-0" /> },
+        ]
+        const customPresetEntry = {
+          id: 'custom' as ProviderPresetId,
+          label: t('providers.modal_preset_custom'),
+          icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-label-slate-500" />,
+        }
+        const activePresetItem = presetEntries.find((item) => item.id === selectedPreset) || null
+        const isPresetSummaryCompact =
+          modalMode === 'add' && !showEndpointConfig && Boolean(activePresetItem)
+        const shortProtocolBadge =
+          formType === 'openai_chat'
+            ? 'OpenAI Chat'
+            : formType === 'openai_responses'
+            ? 'OpenAI Responses'
+            : formType === 'anthropic'
+            ? 'Anthropic'
+            : formType === 'google_ai_studio'
+            ? 'Gemini API'
+            : formType === 'gcp_vertex_ai'
+            ? 'Vertex AI'
+            : 'OpenAI Compatible'
+        return (
         <ModalSurface label={modalMode === 'edit' ? t('providers.modal_edit_title', { name: formName }) : t('providers.modal_add_title')} onDismiss={requestCloseEditor}>
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-panel rounded-2xl shadow-2xl border border-slate-200/90 max-w-lg w-[calc(100vw-2rem)] max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+            className={`bg-panel rounded-2xl shadow-2xl border border-slate-200/90 ${
+              modalMode === 'add'
+                ? 'w-[760px] h-[min(628px,88vh)]'
+                : isVertexProviderType(formType)
+                ? 'w-[540px] h-[min(620px,88vh)]'
+                : 'w-[540px] max-h-[88vh]'
+            } max-w-[calc(100vw-2rem)] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150`}
           >
-            {toastMsg && <div role="status" className={`px-5 py-2 text-sm ${toastMsg.type === 'error' ? 'bg-rose-50 text-label-rose-800' : 'bg-slate-50 text-label-slate-700'}`}>{toastMsg.text}</div>}
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-violet-100 text-label-violet-700 flex items-center justify-center">
-                  {modalMode === 'edit' ? <Edit2 className="w-4 h-4" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
+            {toastMsg && (
+              <div
+                role="status"
+                className={`px-5 py-2 text-xs font-medium border-b shrink-0 ${
+                  toastMsg.type === 'error'
+                    ? 'bg-rose-50 border-rose-200/70 text-label-rose-800'
+                    : 'bg-slate-50 border-slate-200/70 text-label-slate-700'
+                }`}
+              >
+                {toastMsg.text}
+              </div>
+            )}
+
+            {/* Fixed macOS Sheet Header */}
+            <div className="px-5 py-3.5 border-b border-slate-200/70 flex items-center justify-between bg-slate-50/50 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-violet-100 text-label-violet-700 flex items-center justify-center shrink-0">
+                  {modalMode === 'edit' ? <Edit2 className="w-3.5 h-3.5" /> : <Plus className="w-4 h-4 stroke-[2.5]" />}
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-label-slate-900 leading-tight">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-label-slate-900 leading-tight truncate">
                     {modalMode === 'edit'
                       ? t('providers.modal_edit_title', { name: formName })
                       : t('providers.modal_add_title')}
                   </h3>
-                  <p className="text-[11px] text-label-slate-400 mt-0.5">
+                  <p className="text-[11px] text-label-slate-400 mt-0.5 truncate">
                     {modalMode === 'edit'
                       ? t('providers.modal_edit_subtitle')
                       : t('providers.modal_add_subtitle')}
@@ -4028,152 +4250,250 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 aria-label={t('common.close')}
                 disabled={isSaving || isBatchTesting}
                 onClick={requestCloseEditor}
-                className="p-1 rounded-lg text-label-slate-400 hover:text-label-slate-600 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+                className="p-1 rounded-lg text-label-slate-400 hover:text-label-slate-600 hover:bg-slate-200/50 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {modalMode === 'add' && (
-              <div className="px-6 pt-3 pb-1 border-b border-slate-100 bg-violet-50/20">
-                <div className="flex items-center gap-1.5 text-[11px] text-label-slate-400 mb-2 font-medium">
-                  <Sparkles className="w-3.5 h-3.5 text-label-violet-500" />
-                  <span>{t('providers.modal_preset_label')}</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5 pb-2" data-tour="form-presets">
-                  {[
-                    { id: 'deepseek', label: 'DeepSeek' },
-                    { id: 'anthropic', label: 'Anthropic' },
-                    { id: 'openai_chat', label: 'OpenAI (Chat)' },
-                    { id: 'openai_responses', label: 'OpenAI (Responses)' },
-                    { id: 'openrouter', label: 'OpenRouter' },
-                    { id: 'groq', label: 'Groq' },
-                    { id: 'opencode', label: 'OpenCode Zen' },
-                    { id: 'aistudio', label: 'AI Studio' },
-                    { id: 'vertex', label: 'Vertex AI' },
-                    { id: 'nvidia', label: 'NVIDIA NIM' },
-                    { id: 'custom', label: t('providers.modal_preset_custom') }
-                  ].map((item) => (
+            {/* Split Body: Left macOS Preset Sidebar (Add Mode) + Right Form Pane */}
+            <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
+              {modalMode === 'add' && (
+                <aside className="sm:w-[196px] shrink-0 bg-slate-50/80 dark:bg-canvas/55 border-b sm:border-b-0 sm:border-r border-slate-200/70 flex flex-col min-h-0">
+                  <div className="hidden sm:flex items-center gap-1.5 px-3 pt-3 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-label-slate-400 shrink-0">
+                    <Sparkles className="w-3 h-3 text-label-violet-500" />
+                    <span>{t('providers.modal_sidebar_presets')}</span>
+                  </div>
+                  <div
+                    data-tour="form-presets"
+                    className="flex sm:flex-col gap-1 sm:gap-0.5 px-2.5 py-2 sm:px-2 sm:py-1 overflow-x-auto sm:overflow-x-visible sm:overflow-y-auto flex-1"
+                  >
+                    {presetEntries.map((item) => {
+                      const isSelected = selectedPreset === item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          disabled={isSaving || isBatchTesting}
+                          onClick={() => applyPreset(item.id)}
+                          className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11.5px] whitespace-nowrap sm:w-full text-left transition-all cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isSelected
+                              ? 'bg-violet-50 text-label-violet-900 font-semibold ring-1 ring-inset ring-violet-300/70 shadow-2xs'
+                              : 'text-label-slate-700 hover:bg-slate-200/55 dark:hover:bg-slate-100/40 font-medium'
+                          }`}
+                        >
+                          {item.icon}
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      )
+                    })}
+
+                    <div className="hidden sm:block my-1.5 mx-1 border-t border-slate-200/70 shrink-0" />
+
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => applyPreset(item.id as any)}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-panel hover:bg-violet-50 hover:text-label-violet-700 border border-slate-200/80 hover:border-violet-300 text-label-slate-600 transition-all shadow-2xs cursor-pointer active:scale-95"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-                {onOpenCloudImport && (
-                  <div className="pt-1.5 pb-2 border-t border-slate-100/80 flex items-center">
-                    <button
-                      type="button"
+                      aria-pressed={selectedPreset === 'custom'}
                       disabled={isSaving || isBatchTesting}
-                      onClick={() => {
-                        closeAddModal()
-                        onOpenCloudImport('catalog')
-                      }}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 transition-colors cursor-pointer disabled:opacity-50"
+                      onClick={() => applyPreset('custom')}
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11.5px] whitespace-nowrap sm:w-full text-left transition-all cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+                        selectedPreset === 'custom'
+                          ? 'bg-violet-50 text-label-violet-900 font-semibold ring-1 ring-inset ring-violet-300/70 shadow-2xs'
+                          : 'text-label-slate-700 hover:bg-slate-200/55 dark:hover:bg-slate-100/40 font-medium'
+                      }`}
                     >
-                      <Cloud className="w-3 h-3 text-label-slate-400 shrink-0" />
-                      <span>{t('providers.modal_cloud_import_hint')}</span>
+                      {customPresetEntry.icon}
+                      <span className="truncate">{customPresetEntry.label}</span>
+                    </button>
+                  </div>
+
+                  {onOpenCloudImport && (
+                    <div className="hidden sm:block px-2.5 py-2 border-t border-slate-200/70 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSaving || isBatchTesting}
+                        onClick={() => {
+                          closeAddModal()
+                          onOpenCloudImport('catalog')
+                        }}
+                        title={t('providers.modal_cloud_import_hint')}
+                        className="w-full inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 hover:bg-panel/80 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Cloud className="w-3.5 h-3.5 text-label-slate-400 shrink-0" />
+                        <span className="truncate">{t('providers.modal_cloud_import_short')}</span>
+                      </button>
+                    </div>
+                  )}
+                </aside>
+              )}
+
+              <form
+                id="provider-editor-form"
+                onSubmit={handleSaveUpstream}
+                noValidate
+                className="flex-1 min-w-0 overflow-y-auto [scrollbar-gutter:stable] px-5 py-4 space-y-3.5 text-xs"
+              >
+                {/* Compact Preset Connection Summary Bar (official presets in Add mode) */}
+                {isPresetSummaryCompact && activePresetItem && (
+                  <div className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-slate-50/90 border border-slate-200/80">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-7 h-7 rounded-lg bg-panel border border-slate-200/80 flex items-center justify-center shrink-0 shadow-2xs">
+                        {activePresetItem.icon}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-label-slate-900 truncate">
+                            {activePresetItem.label}
+                          </span>
+                          <span
+                            data-tour="form-type"
+                            className="text-[10px] px-1.5 py-0.5 rounded-md bg-panel border border-slate-200/80 text-label-slate-600 font-medium shrink-0"
+                          >
+                            {shortProtocolBadge}
+                          </span>
+                        </div>
+                        <div
+                          data-tour="form-base-url"
+                          title={
+                            isVertexProviderType(formType) && formAuthType === 'credentials_json'
+                              ? vertexHostForLocation(formLocation)
+                              : formBaseURL
+                          }
+                          className="text-[10.5px] font-mono text-label-slate-400 truncate mt-0.5"
+                        >
+                          {isVertexProviderType(formType) && formAuthType === 'credentials_json'
+                            ? vertexHostForLocation(formLocation)
+                            : formBaseURL}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowEndpointConfig(true)}
+                      className="px-2 py-1 rounded-lg text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 hover:bg-panel border border-transparent hover:border-slate-200/80 transition-colors cursor-pointer shrink-0"
+                    >
+                      {t('providers.modal_edit_connection')}
                     </button>
                   </div>
                 )}
-              </div>
-            )}
 
-            <form onSubmit={handleSaveUpstream} noValidate className="p-6 space-y-4 text-xs overflow-y-auto">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-label-slate-700 mb-1.5">
-                    {t('providers.modal_id_label')} <span className="text-label-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    data-tour="form-name"
-                    disabled={modalMode === 'edit'}
-                    placeholder={t('providers.modal_id_multi_placeholder')}
-                    value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    className={`w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs transition-all ${modalMode === 'edit'
-                      ? 'bg-slate-100 text-label-slate-500 cursor-not-allowed'
-                      : 'text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500'
-                      }`}
-                  />
-                  <span className="text-[10px] text-label-slate-400 mt-1 block">
-                    {modalMode === 'edit' ? t('providers.modal_id_readonly_hint') : t('providers.modal_id_multi_hint')}
-                  </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-label-slate-700 mb-1">
+                      {t('providers.modal_id_label')} <span className="text-label-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      data-tour="form-name"
+                      disabled={modalMode === 'edit'}
+                      placeholder={t('providers.modal_id_multi_placeholder')}
+                      value={formName}
+                      onChange={(e) => setFormName(e.target.value)}
+                      className={`w-full px-3 py-1.5 rounded-xl border border-slate-200 font-mono text-xs transition-all ${modalMode === 'edit'
+                        ? 'bg-slate-100 text-label-slate-500 cursor-not-allowed'
+                        : 'text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500'
+                        }`}
+                    />
+                    <span className="text-[10px] text-label-slate-400 mt-0.5 block">
+                      {modalMode === 'edit' ? t('providers.modal_id_readonly_hint') : t('providers.modal_id_multi_hint')}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-label-slate-700 mb-1">
+                      {t('providers.modal_label_title')}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder={t('providers.modal_label_placeholder')}
+                      value={formLabel}
+                      onChange={(e) => setFormLabel(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 text-xs transition-all"
+                    />
+                    <span className="text-[10px] text-label-slate-400 mt-0.5 block">
+                      {t('providers.modal_label_hint')}
+                    </span>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-label-slate-700 mb-1.5">
-                    {t('providers.modal_label_title')}
-                  </label>
-                  <input
-                    type="text"
-                    placeholder={t('providers.modal_label_placeholder')}
-                    value={formLabel}
-                    onChange={(e) => setFormLabel(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 text-xs transition-all"
-                  />
-                  <span className="text-[10px] text-label-slate-400 mt-1 block">
-                    {t('providers.modal_label_hint')}
-                  </span>
-                </div>
-              </div>
-
-              <div data-tour="form-type">
-                <label className="block font-semibold text-label-slate-700 mb-1.5">{t('providers.modal_type_label')}</label>
-                <CustomSelect
-                  value={formType}
-                  searchable={false}
-                  triggerClassName="py-2"
-                  options={[
-                    { value: 'openai_chat', label: t('providers.modal_type_openai_chat') },
-                    { value: 'openai_responses', label: t('providers.modal_type_openai_responses') },
-                    { value: 'anthropic', label: t('providers.modal_type_anthropic') },
-                    { value: 'google_ai_studio', label: t('providers.modal_type_google_ai_studio') },
-                    { value: 'gcp_vertex_ai', label: t('providers.modal_type_gcp_vertex_ai') },
-                    { value: 'openai_compatible', label: t('providers.modal_type_openai_compatible') },
-                  ]}
-                  onChange={(next) => {
-                    setFormType(next)
-                    if (next === 'google_ai_studio' && (!formBaseURL || formBaseURL.includes('deepseek') || formBaseURL.includes('openai.com') || formBaseURL.includes('anthropic.com'))) {
-                      setFormBaseURL('https://generativelanguage.googleapis.com')
-                    } else if (next === 'gcp_vertex_ai') {
-                      setFormBaseURL('https://aiplatform.googleapis.com')
-                    } else if (next === 'anthropic' && (!formBaseURL || formBaseURL.includes('deepseek') || formBaseURL.includes('openai.com') || formBaseURL.includes('googleapis.com'))) {
-                      setFormBaseURL('https://api.anthropic.com')
-                    }
-                  }}
-                />
-              </div>
+                {!isPresetSummaryCompact && (
+                  <div data-tour="form-type">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-label-slate-700">{t('providers.modal_type_label')}</label>
+                      {modalMode === 'add' && activePresetItem && (
+                        <button
+                          type="button"
+                          onClick={() => setShowEndpointConfig(false)}
+                          className="text-[11px] font-medium text-label-slate-400 hover:text-label-violet-700 cursor-pointer"
+                        >
+                          {t('providers.modal_collapse_connection')}
+                        </button>
+                      )}
+                    </div>
+                    <CustomSelect
+                      value={formType}
+                      searchable={false}
+                      triggerClassName="py-1.5"
+                      options={[
+                        { value: 'openai_chat', label: t('providers.modal_type_openai_chat') },
+                        { value: 'openai_responses', label: t('providers.modal_type_openai_responses') },
+                        { value: 'anthropic', label: t('providers.modal_type_anthropic') },
+                        { value: 'google_ai_studio', label: t('providers.modal_type_google_ai_studio') },
+                        { value: 'gcp_vertex_ai', label: t('providers.modal_type_gcp_vertex_ai') },
+                        { value: 'openai_compatible', label: t('providers.modal_type_openai_compatible') },
+                      ]}
+                      onChange={(next) => {
+                        setFormType(next)
+                        if (next === 'google_ai_studio' && (!formBaseURL || formBaseURL.includes('deepseek') || formBaseURL.includes('openai.com') || formBaseURL.includes('anthropic.com'))) {
+                          setFormBaseURL('https://generativelanguage.googleapis.com')
+                        } else if (next === 'gcp_vertex_ai') {
+                          setFormBaseURL('https://aiplatform.googleapis.com')
+                        } else if (next === 'anthropic' && formBaseURL.includes('opencode.ai/inference/go/openai/v1')) {
+                          setFormBaseURL('https://opencode.ai/inference/go/anthropic/v1')
+                        } else if ((next === 'openai_chat' || next === 'openai_responses' || next === 'openai_compatible') && formBaseURL.includes('opencode.ai/inference/go/anthropic/v1')) {
+                          setFormBaseURL('https://opencode.ai/inference/go/openai/v1')
+                        } else if (next === 'anthropic' && (!formBaseURL || formBaseURL.includes('deepseek') || formBaseURL.includes('openai.com') || formBaseURL.includes('googleapis.com'))) {
+                          setFormBaseURL('https://api.anthropic.com')
+                        }
+                      }}
+                    />
+                  </div>
+                )}
 
               {isVertexProviderType(formType) && (
                 <>
                   <div>
-                    <label className="block font-semibold text-label-slate-700 mb-1.5">
+                    <label className="block font-semibold text-label-slate-700 mb-1">
                       {t('providers.auth_type_label')}
                     </label>
-                    <div className="grid grid-cols-2 gap-1 bg-slate-100/80 p-1 rounded-xl border border-slate-200/60">
+                    <div
+                      role="tablist"
+                      aria-label={t('providers.auth_type_label')}
+                      className="grid grid-cols-2 p-[2px] h-[30px] rounded-[9px] bg-slate-200/75 dark:bg-canvas/90 ring-1 ring-inset ring-black/[0.05] dark:ring-white/[0.06] select-none"
+                    >
                       <button
                         type="button"
+                        role="tab"
+                        aria-selected={formAuthType === 'api_key'}
                         onClick={() => setFormAuthType('api_key')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${formAuthType === 'api_key'
-                          ? 'bg-panel text-label-violet-700 shadow-2xs font-semibold'
-                          : 'text-label-slate-500 hover:text-label-slate-700'
-                          }`}
+                        className={`w-full h-full rounded-[7px] text-xs font-medium leading-none transition-all duration-150 cursor-pointer ${
+                          formAuthType === 'api_key'
+                            ? 'bg-white dark:bg-slate-100 text-label-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.09),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.12)]'
+                            : 'text-label-slate-500 dark:text-zinc-400 hover:text-label-slate-800 dark:hover:text-zinc-200'
+                        }`}
                       >
                         {t('providers.auth_type_api_key')}
                       </button>
                       <button
                         type="button"
+                        role="tab"
+                        aria-selected={formAuthType === 'credentials_json'}
                         onClick={() => setFormAuthType('credentials_json')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${formAuthType === 'credentials_json'
-                          ? 'bg-panel text-label-violet-700 shadow-2xs font-semibold'
-                          : 'text-label-slate-500 hover:text-label-slate-700'
-                          }`}
+                        className={`w-full h-full rounded-[7px] text-xs font-medium leading-none transition-all duration-150 cursor-pointer ${
+                          formAuthType === 'credentials_json'
+                            ? 'bg-white dark:bg-slate-100 text-label-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.09),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.12)]'
+                            : 'text-label-slate-500 dark:text-zinc-400 hover:text-label-slate-800 dark:hover:text-zinc-200'
+                        }`}
                       >
                         {t('providers.auth_type_credentials_json')}
                       </button>
@@ -4204,7 +4524,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label htmlFor="provider-project-id" className="block font-semibold text-label-slate-700 mb-1.5">
+                      <label htmlFor="provider-project-id" className="block font-semibold text-label-slate-700 mb-1">
                         {t('providers.project_id_label')}
                         {formAuthType === 'credentials_json' && <span className="text-label-rose-500 ml-0.5">*</span>}
                       </label>
@@ -4215,9 +4535,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                         value={formProjectID}
                         onChange={(e) => setFormProjectID(e.target.value)}
                         aria-describedby="provider-project-id-help"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
+                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
                       />
-                      <p id="provider-project-id-help" className="text-[10px] text-label-slate-400 mt-1">
+                      <p id="provider-project-id-help" className="text-[10px] text-label-slate-400 mt-0.5">
                         {formAuthType === 'credentials_json'
                           ? t('providers.project_id_help_creds')
                           : t('providers.project_id_help')}
@@ -4225,7 +4545,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                     </div>
 
                     <div>
-                      <label htmlFor="provider-location" className="block font-semibold text-label-slate-700 mb-1.5">
+                      <label htmlFor="provider-location" className="block font-semibold text-label-slate-700 mb-1">
                         {t('providers.location_label')}
                       </label>
                       <input
@@ -4235,9 +4555,9 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                         value={formLocation}
                         onChange={(e) => setFormLocation(e.target.value)}
                         aria-describedby="provider-location-help"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
+                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
                       />
-                      <p id="provider-location-help" className="text-[10px] text-label-slate-400 mt-1">
+                      <p id="provider-location-help" className="text-[10px] text-label-slate-400 mt-0.5">
                         {t('providers.location_help')}
                       </p>
                     </div>
@@ -4312,7 +4632,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   <textarea
                     id="provider-credentials-json"
                     data-tour="form-auth"
-                    rows={5}
+                    rows={4}
                     readOnly={isMaskedSecretValue(formCredentialsJSON)}
                     value={isMaskedSecretValue(formCredentialsJSON) ? '••••••••' : formCredentialsJSON}
                     onChange={(e) => applyCredentialsJSONText(e.target.value)}
@@ -4333,23 +4653,25 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 </div>
               ) : (
                 <>
-                  <div>
-                    <label className="block font-semibold text-label-slate-700 mb-1.5 flex items-center justify-between">
-                      <span>{t('providers.modal_base_url_label')}</span>
-                      <Globe className="w-3.5 h-3.5 text-label-slate-400" />
-                    </label>
-                    <input
-                      type="text"
-                      data-tour="form-base-url"
-                      placeholder="https://api.deepseek.com/v1"
-                      value={formBaseURL}
-                      onChange={(e) => setFormBaseURL(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
-                    />
-                  </div>
+                  {!isPresetSummaryCompact && (
+                    <div>
+                      <label className="block font-semibold text-label-slate-700 mb-1 flex items-center justify-between">
+                        <span>{t('providers.modal_base_url_label')}</span>
+                        <Globe className="w-3.5 h-3.5 text-label-slate-400" />
+                      </label>
+                      <input
+                        type="text"
+                        data-tour="form-base-url"
+                        placeholder="https://api.deepseek.com/v1"
+                        value={formBaseURL}
+                        onChange={(e) => setFormBaseURL(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
+                      />
+                    </div>
+                  )}
 
                   <div>
-                    <label className="block font-semibold text-label-slate-700 mb-1.5 flex items-center justify-between">
+                    <label className="block font-semibold text-label-slate-700 mb-1 flex items-center justify-between">
                       <span>
                         {t('providers.modal_api_key_label')}{' '}
                         {modalMode === 'add' ? (
@@ -4388,10 +4710,11 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                       <input
                         type={showKey ? 'text' : 'password'}
                         data-tour="form-auth"
-                        placeholder="sk-..."
+                        data-initial-focus={modalMode === 'add' ? '' : undefined}
+                        placeholder={formBaseURL.toLowerCase().includes('opencode.ai') ? 'oc_sk_...' : 'sk-...'}
                         value={formApiKey}
                         onChange={(e) => setFormApiKey(e.target.value)}
-                        className="w-full px-3 py-2 pr-16 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
+                        className="w-full px-3 py-1.5 pr-16 rounded-xl border border-slate-200 text-label-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 font-mono text-xs transition-all"
                       />
                       <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
                         {formApiKey && !formApiKey.includes('•') && (
@@ -4492,7 +4815,7 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                 </div>
 
                 {modelViewMode === 'pills' ? (
-                  <div className="bg-slate-50/70 rounded-xl border border-slate-200/80 p-2.5 min-h-[90px] max-h-48 overflow-y-auto space-y-2">
+                  <div className="bg-slate-50/70 rounded-xl border border-slate-200/80 p-2.5 min-h-[80px] max-h-40 overflow-y-auto space-y-2">
                     <div className="flex flex-wrap gap-1.5 items-center">
                       {modelPills.map((pill) => (
                         <div
@@ -4598,61 +4921,78 @@ export const ProvidersPage: React.FC<ProvidersPageProps> = ({
                   </div>
                 )}
               </div>
+              </form>
+            </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-                {modalMode === 'edit' ? (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteProvider(formName)}
-                    disabled={isSaving}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 text-label-rose-600 hover:bg-rose-50 text-xs font-medium transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{t('providers.btn_delete')}</span>
-                  </button>
-                ) : (
-                  <div />
-                )}
+            {/* Fixed macOS Sheet Footer */}
+            <div className="px-5 py-3 border-t border-slate-200/80 bg-slate-50/50 flex items-center justify-between gap-2 shrink-0 text-xs">
+              {modalMode === 'edit' ? (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteProvider(formName)}
+                  disabled={isSaving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 text-label-rose-600 hover:bg-rose-50 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('providers.btn_delete')}</span>
+                </button>
+              ) : onOpenCloudImport ? (
+                <button
+                  type="button"
+                  disabled={isSaving || isBatchTesting}
+                  onClick={() => {
+                    closeAddModal()
+                    onOpenCloudImport('catalog')
+                  }}
+                  className="sm:hidden inline-flex items-center gap-1.5 text-[11px] font-medium text-label-slate-500 hover:text-label-violet-700 cursor-pointer disabled:opacity-50"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-label-slate-400 shrink-0" />
+                  <span>{t('providers.modal_cloud_import_short')}</span>
+                </button>
+              ) : (
+                <div />
+              )}
 
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={requestCloseEditor}
-                    className="px-4 py-2 rounded-xl border border-slate-200 text-label-slate-600 hover:bg-slate-50 transition-colors font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    data-tour="add-provider-confirm"
-                    disabled={isSaving || isBatchTesting}
-                    className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-medium shadow-sm transition-all disabled:opacity-50 cursor-pointer active:scale-95 flex items-center gap-1.5"
-                    title={isBatchTesting ? t('providers.toast_wait_batch_test') : undefined}
-                  >
-                    {isSaving ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>{t('common.saving')}</span>
-                      </>
-                    ) : isBatchTesting ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>{t('providers.modal_testing_wait')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                        <span>{modalMode === 'edit' ? t('providers.modal_save_edit') : t('providers.modal_save_add')}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={isSaving || isBatchTesting}
+                  onClick={requestCloseEditor}
+                  className="px-3.5 py-1.5 rounded-xl bg-panel border border-slate-200 text-label-slate-600 hover:bg-slate-50 transition-colors font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  form="provider-editor-form"
+                  data-tour="add-provider-confirm"
+                  disabled={isSaving || isBatchTesting}
+                  className="px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-xs transition-all disabled:opacity-50 cursor-pointer active:scale-95 flex items-center gap-1.5"
+                  title={isBatchTesting ? t('providers.toast_wait_batch_test') : undefined}
+                >
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{t('common.saving')}</span>
+                    </>
+                  ) : isBatchTesting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{t('providers.modal_testing_wait')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>{modalMode === 'edit' ? t('providers.modal_save_edit') : t('providers.modal_save_add')}</span>
+                    </>
+                  )}
+                </button>
               </div>
-            </form>
+            </div>
           </div>
         </ModalSurface>
-      )}
+        )
+      })()}
 
       <ConfirmModal isOpen={confirmDiscard} variant="danger" title={t('providers.discard_title')}
         cancelText={t('providers.keep_editing')} confirmText={t('providers.discard')}

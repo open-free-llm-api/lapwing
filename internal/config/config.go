@@ -290,17 +290,37 @@ func (p ProviderConfig) HasRequiredCredentials() bool {
 	return IsLocalNoAuthEndpoint(p.BaseURL)
 }
 
-// SanitizeActiveProviders removes any provider lacking required credentials
-// from ActiveProviders. When ActiveProviders is nil (all implicitly active)
+// IsProviderNameActive reports whether providerName is enabled in ActiveProviders
+// using case-insensitive matching. When ActiveProviders is nil, all providers are
+// implicitly active.
+func (c *Config) IsProviderNameActive(providerName string) bool {
+	if c == nil || strings.TrimSpace(providerName) == "" {
+		return false
+	}
+	if c.ActiveProviders == nil {
+		return true
+	}
+	target := strings.TrimSpace(providerName)
+	for _, name := range c.ActiveProviders {
+		if strings.EqualFold(strings.TrimSpace(name), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeActiveProviders removes any provider lacking required credentials or
+// no longer present in Providers from ActiveProviders, deduplicating and
+// canonicalizing names. When ActiveProviders is nil (all implicitly active)
 // and at least one provider lacks credentials, it materializes an explicit
 // slice containing only credentialed providers. Returns true if changed.
 func (c *Config) SanitizeActiveProviders() bool {
 	if c == nil {
 		return false
 	}
-	byName := make(map[string]ProviderConfig, len(c.Providers))
+	byLower := make(map[string]ProviderConfig, len(c.Providers))
 	for _, p := range c.Providers {
-		byName[p.Name] = p
+		byLower[strings.ToLower(strings.TrimSpace(p.Name))] = p
 	}
 	if c.ActiveProviders == nil {
 		hasUnconfigured := false
@@ -323,14 +343,24 @@ func (c *Config) SanitizeActiveProviders() bool {
 		return true
 	}
 	changed := false
+	seen := make(map[string]bool, len(c.ActiveProviders))
 	filtered := make([]string, 0, len(c.ActiveProviders))
 	for _, name := range c.ActiveProviders {
-		p, exists := byName[name]
-		if exists && !p.HasRequiredCredentials() {
+		key := strings.ToLower(strings.TrimSpace(name))
+		p, exists := byLower[key]
+		if !exists || !p.HasRequiredCredentials() {
 			changed = true
 			continue
 		}
-		filtered = append(filtered, name)
+		if seen[key] {
+			changed = true
+			continue
+		}
+		seen[key] = true
+		if p.Name != name {
+			changed = true
+		}
+		filtered = append(filtered, p.Name)
 	}
 	if changed {
 		c.ActiveProviders = filtered

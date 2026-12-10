@@ -3053,6 +3053,7 @@ func listAgentsLocked(gatewayURL string) ([]model.AgentInfo, error) {
 		isAgentPointedAtDirectProvider("codex", codexRaw, gatewayURL, activeBaseURLFromSnapshotLocked("codex")) {
 		codexDirectProv = dp
 		codexMode = "direct_provider"
+		codexStatus = "configured"
 		if codexBaseURL == "" {
 			codexBaseURL = activeBaseURLFromSnapshotLocked("codex")
 		}
@@ -3101,6 +3102,7 @@ func listAgentsLocked(gatewayURL string) ([]model.AgentInfo, error) {
 		isAgentPointedAtDirectProvider("claude", claudeRaw, gatewayURL, activeBaseURLFromSnapshotLocked("claude")) {
 		claudeDirectProv = dp
 		claudeMode = "direct_provider"
+		claudeStatus = "configured"
 		if claudeBaseURL == "" {
 			claudeBaseURL = activeBaseURLFromSnapshotLocked("claude")
 		}
@@ -3151,6 +3153,7 @@ func listAgentsLocked(gatewayURL string) ([]model.AgentInfo, error) {
 		isAgentPointedAtDirectProvider("opencode", opencodeRaw, gatewayURL, activeBaseURLFromSnapshotLocked("opencode")) {
 		opencodeDirectProv = dp
 		opencodeMode = "direct_provider"
+		opencodeStatus = "configured"
 		if opencodeBaseURL == "" {
 			opencodeBaseURL = activeBaseURLFromSnapshotLocked("opencode")
 		}
@@ -3247,6 +3250,7 @@ func listAgentsLocked(gatewayURL string) ([]model.AgentInfo, error) {
 		isAgentPointedAtDirectProvider("openclaw", openclawRaw, gatewayURL, activeBaseURLFromSnapshotLocked("openclaw")) {
 		openclawDirectProv = dp
 		openclawMode = "direct_provider"
+		openclawStatus = "configured"
 		if openclawBaseURL == "" {
 			openclawBaseURL = activeBaseURLFromSnapshotLocked("openclaw")
 		}
@@ -3298,6 +3302,7 @@ func listAgentsLocked(gatewayURL string) ([]model.AgentInfo, error) {
 		isAgentPointedAtDirectProvider("hermes", hermesRaw, gatewayURL, activeBaseURLFromSnapshotLocked("hermes")) {
 		hermesDirectProv = dp
 		hermesMode = "direct_provider"
+		hermesStatus = "configured"
 		if hermesBaseURL == "" {
 			hermesBaseURL = activeBaseURLFromSnapshotLocked("hermes")
 		}
@@ -3346,6 +3351,7 @@ func listAgentsLocked(gatewayURL string) ([]model.AgentInfo, error) {
 		isAgentPointedAtDirectProvider("pi", piRaw, gatewayURL, activeBaseURLFromSnapshotLocked("pi")) {
 		piDirectProv = dp
 		piMode = "direct_provider"
+		piStatus = "configured"
 		if piBaseURL == "" {
 			piBaseURL = activeBaseURLFromSnapshotLocked("pi")
 		}

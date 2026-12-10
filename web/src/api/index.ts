@@ -1,5 +1,19 @@
 import i18n from '../i18n'
 
+export interface ProviderHealth {
+  name: string
+  type?: string
+  active?: boolean
+  status: string
+  total_calls?: number
+  success_calls?: number
+  success_rate?: number
+  avg_latency_ms?: number
+  last_latency_ms?: number
+  last_check?: string
+  last_error?: string
+}
+
 export interface StatsData {
   gateway_requests?: number
   setup_activity?: { playground_succeeded: boolean; client_succeeded: boolean }
@@ -19,17 +33,7 @@ export interface StatsData {
   success_rate?: number
   upstream_count?: number
   available_models?: number
-  providers?: Array<{
-    name: string
-    type?: string
-    active?: boolean
-    status: string
-    total_calls: number
-    success_calls: number
-    avg_latency_ms: number
-    last_check?: string
-    last_error?: string
-  }>
+  providers?: ProviderHealth[]
 }
 
 export interface ChartPoint {
@@ -367,6 +371,9 @@ export interface ModelItem {
   created: number
   owned_by: string
   providers?: string[]
+  available_providers?: string[]
+  unavailable_providers?: string[]
+  all_providers?: string[]
   description?: string
   latency_ms?: number
   available?: boolean

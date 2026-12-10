@@ -37,6 +37,7 @@ interface ModelsPageProps {
   onNavigateToProvider?: (providerId: string) => void
   defaultModel?: string
   onSetDefaultModel?: (modelId: string) => Promise<void> | void
+  refreshNonce?: number
 }
 
 export const ModelsPage: React.FC<ModelsPageProps> = ({
@@ -45,6 +46,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   onNavigateToProvider,
   defaultModel: propDefaultModel,
   onSetDefaultModel,
+  refreshNonce,
 }) => {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
@@ -213,9 +215,9 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           let minLatency: number | undefined = item.latency_ms && item.latency_ms > 0 ? item.latency_ms : undefined
           if (cfgRes?.config?.providers) {
             const activeList = cfgRes.config.active_providers
+            const activeLowerSet = activeList ? new Set(activeList.map((n) => n.toLowerCase())) : null
             for (const p of cfgRes.config.providers) {
-              const provActive =
-                activeList === null || activeList === undefined ? true : activeList.includes(p.name)
+              const provActive = activeLowerSet === null ? true : activeLowerSet.has(p.name.toLowerCase())
               if (!provActive) continue
               if (provs.some((pr) => pr.id === p.name) && p.model_status?.[item.id] !== undefined) {
                 const st = p.model_status[item.id]
@@ -247,7 +249,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
 
   useEffect(() => {
     loadModels()
-  }, [])
+  }, [refreshNonce])
 
   const updateMenuPosition = useCallback((id: string) => {
     const el = menuTriggerRefs.current[id]

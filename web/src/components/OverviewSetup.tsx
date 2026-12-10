@@ -30,7 +30,7 @@ export function OverviewSetup({ config, agents, activity, paused, onNavigate, on
     active.find(p => p.models?.some(model => p.model_status?.[model]?.available !== false)) ||
     active[0]
   const proxyAgents = agents.filter(a => a.supports_proxy !== false && a.integration_mode !== 'config_only')
-  const connected = proxyAgents.find(a => a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured'))
+  const connected = proxyAgents.find(a => a.active_mode === 'gateway' || a.active_mode === 'direct_provider' || (!a.active_mode && a.status === 'configured'))
   const installed = proxyAgents.find(a => a.cli_installed)
   // Order: add -> verify -> playground. The gateway is live once the
   // Playground answers; connecting an agent comes after, as a follow-up
@@ -128,7 +128,7 @@ export function SetupAgentNudge({ agents, onNavigate, onDismiss }: {
 }) {
   const { t } = useTranslation()
   const proxyAgents = agents.filter(a => a.supports_proxy !== false && a.integration_mode !== 'config_only')
-  const connected = proxyAgents.some(a => a.active_mode === 'gateway' || (!a.active_mode && a.status === 'configured'))
+  const connected = proxyAgents.some(a => a.active_mode === 'gateway' || a.active_mode === 'direct_provider' || (!a.active_mode && a.status === 'configured'))
   const installed = proxyAgents.find(a => a.cli_installed)
   if (connected || !installed) return null
   return (

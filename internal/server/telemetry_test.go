@@ -355,6 +355,7 @@ func TestServerProductEventHooksEmitSanitizedEvents(t *testing.T) {
 		APIKey:  "sk-ant-secret-direct-999",
 		Models:  []string{"claude-sonnet-4-5"},
 	})
+	srv.cfg.ActiveProviders = append(srv.cfg.ActiveProviders, "secret-anthropic-corp")
 	srv.mu.Unlock()
 
 	reqDirect := httptest.NewRequest(http.MethodPost, "/api/agents/apply-provider", strings.NewReader(`{"agent":"claude","provider":"secret-anthropic-corp","model":"claude-sonnet-4-5"}`))
